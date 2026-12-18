@@ -242,6 +242,11 @@ struct Remote {
 impl Remote {
     fn new(stop: &CancellationToken) -> Result<Self> {
         let session = process::active_session();
+        ensure!(
+            session != u32::MAX && process::logged_on(session),
+            "{}",
+            t().features.transfer_no_signed_in_user
+        );
         let name = format!("{}{}", *PREFIX, uuid::Uuid::new_v4().simple());
         let pipe = Pipe::server(&name, true)?;
         let agent = crate::platform::windows::host_service::user_backend::Lease::connect(
@@ -290,6 +295,32 @@ impl Remote {
         }
         Ok(reply)
     }
+    fn close(mut self, scope: &str, updates: &notices::Journal) {
+        let close = Request {
+            capabilities: None,
+            revision: 0,
+            scope: scope.to_owned(),
+            enabled: false,
+            packets: Vec::new(),
+            close: true,
+        };
+        // A cancelled exchange may have written only a frame prefix, or read
+        // only part of a reply. Never append another request to that stream.
+        if self.whole {
+            if let Ok(reply) = self.exchange(&close, &CancellationToken::new()) {
+                for notice in reply.notices {
+                    updates.publish(notice);
+                }
+            }
+        }
+        let Self { pipe, agent, .. } = self;
+        // EOF cancels the private job even when the close exchange failed.
+        // Its separate control pipe still confirms real resource teardown.
+        drop(pipe);
+        if let Err(error) = agent.finish() {
+            tracing::debug!(%error, "file user job ended without a clean finish reply");
+        }
+    }
 }
 fn worker(
     scope: String,
@@ -301,15 +332,22 @@ fn worker(
     updates: notices::Journal,
     wake: Arc<Wake>,
 ) -> Result<()> {
+    use crate::features::host::session0::user_isolation::{
+        ActiveTransferTracker, IsolationAction, UserContextGuard, UserIdentity,
+    };
     // The background host works through the user's agent.
     let system = crate::platform::windows::host_service::resident::is_owner();
+    let session0_mode = system && process::session(std::process::id()).ok() == Some(0);
     let mut local = if system {
         None
     } else {
         Some(Local::new(scope.clone(), wake.clone())?)
     };
     let mut remote: Option<Remote> = None;
+    let mut guard = UserContextGuard::new();
+    let mut tracker = ActiveTransferTracker::default();
     let mut retry = Instant::now();
+    let mut last_identity_check = Instant::now();
     // Busy while frames move in either direction; asleep until something is
     // queued when idle (input, policy and engine output all signal).
     let mut idle = false;
@@ -340,20 +378,106 @@ fn worker(
                 }
             }
             let (revision, requested, capabilities) = *super::super::lock(&policy);
-            let packets = packets
+            let packets: Vec<Vec<u8>> = packets
                 .into_iter()
                 .filter(|(g, _)| *g == revision)
                 .map(|(_, p)| p)
                 .collect();
-            if remote
-                .as_ref()
-                .is_some_and(|r| r.session != process::active_session())
-            {
-                anyhow::bail!("{}", t().features.transfer_user_session_switched);
+
+            // Check session switch / user SID isolation before touching the bound remote.
+            if let Some(current) = remote.as_ref() {
+                let active_session = process::active_session();
+                let mut switched = active_session != current.session;
+                if session0_mode && !switched {
+                    if !current.agent.alive() {
+                        switched = true;
+                    } else if last_identity_check.elapsed() >= Duration::from_millis(500) {
+                        last_identity_check = Instant::now();
+                        let observed = match crate::platform::windows::host_service::requests::active_user(
+                            active_session,
+                        ) {
+                            Ok(Some((user_sid, logon_id))) => Some(UserIdentity {
+                                session_id: active_session,
+                                user_sid,
+                                logon_id,
+                            }),
+                            Ok(None) => None,
+                            Err(error) => {
+                                tracing::warn!(
+                                    %error,
+                                    session = active_session,
+                                    "failed to verify active file-transfer user identity; failing closed"
+                                );
+                                None
+                            }
+                        };
+                        if matches!(
+                            guard.check_active(active_session, observed.as_ref()),
+                            IsolationAction::AbortAndClear(_)
+                        ) {
+                            switched = true;
+                        }
+                    }
+                }
+                if switched {
+                    if !session0_mode {
+                        anyhow::bail!("{}", t().features.transfer_user_session_switched);
+                    }
+                    tracing::warn!(
+                        old_session = current.session,
+                        active_session,
+                        active_transfers = tracker.active_count(),
+                        "file transfer user context changed; aborting in-flight transfers"
+                    );
+                    let _ = guard.on_backend_lost();
+                    if let Some(old) = remote.take() {
+                        old.close(&scope, &updates);
+                    }
+                    ready.store(false, Ordering::Release);
+                    let mut pending = packets;
+                    while let Ok((g, p)) = input.try_recv() {
+                        if g == revision {
+                            pending.push(p);
+                        }
+                    }
+                    let aborted = tracker
+                        .abort_all(t().features.transfer_user_session_switched, &pending);
+                    for pkt in aborted {
+                        let mut item = (revision, pkt);
+                        loop {
+                            if stop.is_cancelled() {
+                                return Ok(());
+                            }
+                            match output.try_send(item) {
+                                Ok(()) => break,
+                                Err(mpsc::error::TrySendError::Full(p)) => {
+                                    item = p;
+                                    std::thread::sleep(Duration::from_millis(1));
+                                }
+                                Err(_) => return Ok(()),
+                            }
+                        }
+                    }
+                    retry = Instant::now() + Duration::from_millis(500);
+                    idle = true;
+                    continue;
+                }
             }
+
             if system && remote.is_none() && requested && Instant::now() >= retry {
                 match Remote::new(&stop) {
-                    Ok(r) => remote = Some(r),
+                    Ok(r) => {
+                        let transition = guard.bind(r.agent.identity());
+                        tracing::info!(
+                            session = r.session,
+                            epoch = guard.epoch(),
+                            ?transition,
+                            "file transfer user backend attached"
+                        );
+                        tracker.reset();
+                        last_identity_check = Instant::now();
+                        remote = Some(r);
+                    }
                     Err(_) => retry = Instant::now() + Duration::from_secs(1),
                 }
             }
@@ -367,10 +491,51 @@ fn worker(
                 close: false,
             };
             let received = !request.packets.is_empty();
+            if session0_mode && remote.is_some() {
+                for p in &request.packets {
+                    tracker.observe_inbound(p);
+                }
+            }
             let reply = if let Some(local) = &mut local {
                 local.exchange(request)?
-            } else if let Some(remote) = &mut remote {
-                remote.exchange(&request, &stop)?
+            } else if let Some(active_remote) = &mut remote {
+                match active_remote.exchange(&request, &stop) {
+                    Ok(reply) => {
+                        if session0_mode {
+                            for p in &reply.packets {
+                                tracker.observe_outbound(&p.data);
+                            }
+                        }
+                        reply
+                    }
+                    Err(error) if session0_mode => {
+                        tracing::warn!(
+                            %error,
+                            active_transfers = tracker.active_count(),
+                            "session0 file transfer backend lost; aborting active transfers"
+                        );
+                        let _ = guard.on_backend_lost();
+                        if let Some(old) = remote.take() {
+                            old.close(&scope, &updates);
+                        }
+                        ready.store(false, Ordering::Release);
+                        let mut pending = request.packets;
+                        while let Ok((g, p)) = input.try_recv() {
+                            if g == revision {
+                                pending.push(p);
+                            }
+                        }
+                        let aborted = tracker
+                            .abort_all(t().features.transfer_user_session_switched, &pending);
+                        retry = Instant::now() + Duration::from_millis(500);
+                        Reply {
+                            notices: Vec::new(),
+                            wake: None,
+                            packets: aborted,
+                        }
+                    }
+                    Err(error) => return Err(error),
+                }
             } else {
                 let failure = if requested {
                     Failure::new(code::BUSY, t().features.transfer_no_signed_in_user)
@@ -410,33 +575,8 @@ fn worker(
         }
         Ok(())
     })();
-    if let Some(mut remote) = remote {
-        let close = Request {
-            capabilities: None,
-            revision: 0,
-            scope,
-            enabled: false,
-            packets: Vec::new(),
-            close: true,
-        };
-        // A cancelled exchange may have written only a frame prefix, or read
-        // only part of a reply. Never append another request to that stream.
-        // It would become the missing payload of the previous frame and leave
-        // the user backend waiting for its ten-second receive timeout.
-        if remote.whole {
-            if let Ok(reply) = remote.exchange(&close, &CancellationToken::new()) {
-                for notice in reply.notices {
-                    updates.publish(notice);
-                }
-            }
-        }
-        let Remote { pipe, agent, .. } = remote;
-        // EOF cancels the private job even when the close exchange failed.
-        // Its separate control pipe still confirms real resource teardown.
-        drop(pipe);
-        if let Err(error) = agent.finish() {
-            tracing::debug!(%error, "file user job ended without a clean finish reply");
-        }
+    if let Some(remote) = remote {
+        remote.close(&scope, &updates);
     }
     if let Some(local) = &mut local {
         if let Some(engine) = local.engine.take() {
@@ -449,7 +589,7 @@ fn worker(
     drop(local);
     if stop.is_cancelled() { Ok(()) } else { result }
 }
-pub(crate) fn run(name: &str, parent: u32) -> Result<()> {
+pub(crate) fn run(name: &str, parent: u32, parent_session: u32) -> Result<()> {
     ensure!(
         name.starts_with(PREFIX.as_str()) && name.len() < 150,
         "文件代理管道无效"
@@ -460,10 +600,13 @@ pub(crate) fn run(name: &str, parent: u32) -> Result<()> {
     );
     let pipe = Pipe::client(name)?.context("文件代理连接已结束")?;
     let session = process::session(std::process::id())?;
-    ensure!(
-        pipe.peer_pid(false)? == parent && pipe.peer_session(false)? == session,
-        "文件代理父进程不符"
-    );
+    crate::features::host::session0::user_isolation::authorize_role_pipe_peer(
+        session,
+        parent,
+        parent_session,
+        pipe.peer_pid(false)?,
+        pipe.peer_session(false)?,
+    )?;
     let permitted = || {
         crate::platform::windows::host_service::user_backend::permitted()
             && process::active_session() == session

@@ -26,20 +26,33 @@ fn remember(pid: u32, process: Handle) {
 }
 /// `pid` is the signed-in user's backend in `session`: this image, that
 /// session, the user's own logon (needs the service's privileges).
+/// Returns the verified `(user_sid, logon_id)`.
 #[cfg(feature = "desktop")]
-pub(super) fn verify(pid: u32, session: u32) -> Result<()> {
+pub(super) fn verify(pid: u32, session: u32) -> Result<(String, u64)> {
     ensure!(
         process::session(pid)? == session,
         "{}",
         t().system.service_user_backend_session_mismatch
     );
     process::verify_image(pid)?;
+    let expected = user_identity(session)?;
     ensure!(
-        process_identity(pid)? == user_identity(session)?,
+        process_identity(pid)? == expected,
         "{}",
         t().system.service_user_backend_identity_mismatch
     );
-    Ok(())
+    Ok((expected.0, expected.1))
+}
+
+/// Current signed-in user `(user_sid, logon_id)` of `session` (service-side).
+#[cfg(feature = "desktop")]
+pub(super) fn active_user_identity(session: u32) -> Option<(String, u64)> {
+    if session == u32::MAX {
+        return None;
+    }
+    user_identity(session)
+        .ok()
+        .map(|(sid, logon_id, _)| (sid, logon_id))
 }
 pub(crate) struct Observer(Handle);
 unsafe impl Send for Observer {}
@@ -102,10 +115,14 @@ impl Role {
             Self::Files => crate::product::pipe_name("Files."),
         }
     }
-    fn run(self, pipe: &str, parent: u32) -> Result<()> {
+    fn run(self, pipe: &str, parent: u32, parent_session: u32) -> Result<()> {
         match self {
-            Self::Clipboard => crate::features::host::clipboard::agent::run(pipe, parent),
-            Self::Files => crate::features::file_transfer::host::agent::run(pipe, parent),
+            Self::Clipboard => {
+                crate::features::host::clipboard::agent::run(pipe, parent, parent_session)
+            }
+            Self::Files => {
+                crate::features::file_transfer::host::agent::run(pipe, parent, parent_session)
+            }
         }
     }
 }
@@ -230,19 +247,19 @@ impl Server {
                                             role,
                                             pipe: channel,
                                         } => {
-                                            ensure!(
-                                                pipe.peer_session(true)? == session,
-                                                "用户后台请求跨Windows会话"
-                                            );
+                                            let peer_session = pipe.peer_session(true)?;
                                             let resident = std::fs::read_to_string(
                                                 super::install::directory()?.join("resident.pid"),
                                             )?
                                             .trim()
                                             .parse::<u32>()?;
-                                            ensure!(
-                                                parent == resident,
-                                                "用户工作不属于当前系统执行进程"
-                                            );
+                                            crate::features::host::session0::user_isolation::authorize_user_backend_peer(
+                                                session,
+                                                peer_session,
+                                                parent,
+                                                resident,
+                                                true,
+                                            )?;
                                             let suffix = channel
                                                 .strip_prefix(role.prefix().as_str())
                                                 .context("用户工作通道类型不符")?;
@@ -262,7 +279,7 @@ impl Server {
                                                 },
                                                 || true,
                                             )?;
-                                            let result = role.run(&channel, parent);
+                                            let result = role.run(&channel, parent, peer_session);
                                             return pipe.send(
                                                 &Reply::Finished(
                                                     result.err().map(|e| format!("{e:#}")),
@@ -312,8 +329,18 @@ impl Drop for Lease {
 pub(crate) struct Lease {
     control: Pipe,
     pub pid: u32,
+    pub session: u32,
+    pub user_sid: String,
+    pub logon_id: u64,
 }
 impl Lease {
+    pub fn identity(&self) -> crate::features::host::session0::user_isolation::UserIdentity {
+        crate::features::host::session0::user_isolation::UserIdentity {
+            session_id: self.session,
+            user_sid: self.user_sid.clone(),
+            logon_id: self.logon_id,
+        }
+    }
     pub fn connect(
         role: Role,
         channel: &str,
@@ -344,8 +371,8 @@ impl Lease {
             t().system.service_user_backend_session_mismatch
         );
         // The service checks the user's identity and hands over a handle
-        // to wait on the backend.
-        let process = super::requests::user_backend(session, pid)?;
+        // to wait on the backend alongside its verified SID and logon LUID.
+        let (process, user_sid, logon_id) = super::requests::user_backend(session, pid)?;
         control.send(
             &Request::Open {
                 role,
@@ -359,7 +386,13 @@ impl Lease {
             t().system.service_user_backend_refused
         );
         remember(pid, process);
-        Ok(Self { control, pid })
+        Ok(Self {
+            control,
+            pid,
+            session,
+            user_sid,
+            logon_id,
+        })
     }
     pub fn alive(&self) -> bool {
         self.control.queued_bytes().is_ok()
@@ -451,11 +484,19 @@ fn user_identity(session: u32) -> Result<Identity> {
 #[cfg(feature = "desktop")]
 pub(crate) fn idle() -> Result<bool> {
     use windows::Win32::{Foundation::WAIT_TIMEOUT, System::Threading::WaitForSingleObject};
-    let session = process::session(std::process::id())?;
+    let own_session = process::session(std::process::id())?;
+    let session = if own_session == 0 {
+        process::active_session()
+    } else {
+        own_session
+    };
     let mut seen = LAST_PROCESS.lock().unwrap_or_else(|e| e.into_inner());
     let alive = seen
         .as_ref()
         .is_some_and(|s| unsafe { WaitForSingleObject(s.process.0, 0) } == WAIT_TIMEOUT);
+    if session == u32::MAX {
+        return Ok(!alive);
+    }
     let Some(pipe) = Pipe::client(&name(session))? else {
         return Ok(!alive);
     };
@@ -473,7 +514,7 @@ pub(crate) fn idle() -> Result<bool> {
             t().system.service_user_backend_session_mismatch
         );
         drop(seen);
-        let process = super::requests::user_backend(session, pid)?;
+        let (process, _, _) = super::requests::user_backend(session, pid)?;
         remember(pid, process);
         seen = LAST_PROCESS.lock().unwrap_or_else(|e| e.into_inner());
     }
@@ -545,7 +586,7 @@ pub(crate) fn supervise(running: impl Fn() -> bool) -> Result<()> {
         } else {
             observer = None;
         }
-        std::thread::sleep(Duration::from_secs(1));
+        let _ = super::session0::wait_session_change(Duration::from_secs(1));
     }
     Ok(())
 }

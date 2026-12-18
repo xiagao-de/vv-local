@@ -1,44 +1,33 @@
 //! One protected service boundary; physical state remains in the session agent.
 use super::{
     engine::{Engine, Geometry},
+    rebind::{
+        AgentBackend, BrokerReply as Reply, BrokerRequest as Request, BrokerSession, CallerMode,
+    },
     wire::Event,
 };
 use crate::i18n::t;
 use crate::platform::windows::host_service::{
     pipe::{NAME, Pipe},
-    process,
+    process, vault,
 };
 use anyhow::{Result, ensure};
-use serde::{Deserialize, Serialize};
 use std::time::{Duration, Instant};
 
-#[derive(Serialize, Deserialize)]
-enum Request {
-    Hello {
-        origin: u32,
-    },
-    Input {
-        events: Vec<Event>,
-        geometry: Geometry,
-        /// The owner's held-key timeout.
-        hold: Duration,
-    },
-    Release,
-    Alive,
-    Sync(Geometry),
-    Close,
-}
-#[derive(Serialize, Deserialize)]
-struct Reply {
-    backend: String,
-    error: Option<String>,
-    sas: bool,
-}
+const REMOTE_EXCHANGE_TIMEOUT: Duration = Duration::from_millis(2500);
+const AGENT_EXCHANGE_TIMEOUT: Duration = Duration::from_millis(500);
+const AGENT_TEARDOWN_TIMEOUT: Duration = Duration::from_millis(250);
+const CROSS_SESSION_IDLE_LEASE: Duration = Duration::from_secs(3);
 
 /// Finish framing even when the input generation is revoked. A Release queued
 /// behind the request cancels the agent's remaining transitions; drain both
 /// replies before reusing the pipe. Only a real I/O failure poisons the channel.
-fn exchange(pipe: &Pipe, request: &Request, permitted: impl Fn() -> bool) -> Result<Reply> {
+fn exchange_timeout(
+    pipe: &Pipe,
+    request: &Request,
+    timeout: Duration,
+    permitted: impl Fn() -> bool,
+) -> Result<Reply> {
     use std::cell::{Cell, RefCell};
     pipe.send(request, || true)?;
     let cancelled = Cell::new(false);
@@ -52,14 +41,14 @@ fn exchange(pipe: &Pipe, request: &Request, permitted: impl Fn() -> bool) -> Res
         failure.borrow().is_none()
     };
     ensure!(poll(), "{}", t().features.input_cancel_send_failed);
-    let reply = pipe.receive(&poll);
+    let reply = pipe.receive_timeout(timeout, &poll);
     let _ = poll();
     if let Some(error) = failure.into_inner() {
         return Err(error);
     }
     let mut reply: Reply = reply?;
     if cancelled.get() {
-        reply = pipe.receive(|| true)?;
+        reply = pipe.receive_timeout(timeout, || true)?;
         reply.sas = false;
         if reply.error.is_none() {
             reply.error = Some(t().features.input_cancelled.into());
@@ -117,7 +106,7 @@ impl Remote {
             t().features.input_service_connection_lost
         );
         ensure!(permitted(), "{}", t().features.input_cancelled);
-        let result = exchange(&self.pipe, &request, permitted);
+        let result = exchange_timeout(&self.pipe, &request, REMOTE_EXCHANGE_TIMEOUT, permitted);
         // A lost response does not authorize replaying the command through another
         // backend. Disconnect is the only recovery for this input generation.
         match result {
@@ -310,55 +299,157 @@ pub(crate) fn agent(name: &str, parent: u32) -> Result<()> {
     engine.release()
 }
 
+struct ActiveAgent {
+    session: u32,
+    agent: process::Agent,
+    pipe: Pipe,
+}
+
+struct WindowsAgentBackend<'a, F> {
+    client_pipe: &'a Pipe,
+    service_permitted: &'a F,
+}
+
+impl<F: Fn() -> bool> AgentBackend for WindowsAgentBackend<'_, F> {
+    type Agent = ActiveAgent;
+
+    fn active_session(&mut self) -> u32 {
+        process::active_session()
+    }
+
+    fn spawn(&mut self, session: u32, origin: u32) -> Result<(Self::Agent, Reply)> {
+        ensure!(session != u32::MAX, "{}", t().system.service_no_windows_session);
+        let name = crate::product::pipe_name(&format!("Input.Agent.{}", uuid::Uuid::new_v4()));
+        let agent_pipe = Pipe::server(&name, false)?;
+        let agent = process::Agent::start(session, &name)?;
+        let started = Instant::now();
+        let ready = || {
+            (self.service_permitted)()
+                && agent.alive()
+                && process::active_session() == session
+                && started.elapsed() < Duration::from_secs(10)
+        };
+        agent_pipe.accept(ready)?;
+        ensure!(
+            agent_pipe.peer_pid(true)? == agent.pid
+                && agent_pipe.peer_session(true)? == session,
+            "输入会话进程身份无效"
+        );
+        agent_pipe.send(&Request::Hello { origin }, ready)?;
+        let reply: Reply = agent_pipe.receive_timeout(Duration::from_secs(2), ready)?;
+        Ok((
+            ActiveAgent {
+                session,
+                agent,
+                pipe: agent_pipe,
+            },
+            reply,
+        ))
+    }
+
+    fn agent_session(&self, agent: &Self::Agent) -> u32 {
+        agent.session
+    }
+
+    fn agent_alive(&self, agent: &Self::Agent) -> bool {
+        agent.agent.alive() && agent.pipe.queued_bytes().is_ok()
+    }
+
+    fn exchange(
+        &mut self,
+        agent: &mut Self::Agent,
+        request: &Request,
+        cancellable_input: bool,
+    ) -> Result<Reply> {
+        exchange_timeout(&agent.pipe, request, AGENT_EXCHANGE_TIMEOUT, || {
+            (self.service_permitted)()
+                && agent.agent.alive()
+                && process::active_session() == agent.session
+                && (!cancellable_input || self.client_pipe.queued_bytes().is_ok_and(|n| n == 0))
+        })
+    }
+
+    fn release_and_close(&mut self, agent: Self::Agent) {
+        // Explicitly release held keys/buttons before closing so session
+        // switches never leave sticky modifiers or mouse buttons behind.
+        if agent.agent.alive() {
+            let _ = agent.pipe.send(&Request::Release, || agent.agent.alive());
+            let _ = agent
+                .pipe
+                .receive_timeout::<Reply>(AGENT_TEARDOWN_TIMEOUT, || agent.agent.alive());
+            let _ = agent.pipe.send(&Request::Close, || agent.agent.alive());
+            let _ = agent
+                .pipe
+                .receive_timeout::<Reply>(AGENT_TEARDOWN_TIMEOUT, || agent.agent.alive());
+        }
+        drop(agent);
+    }
+
+    fn send_sas(&mut self) -> Result<()> {
+        crate::platform::windows::host_service::service::secure_attention()
+    }
+}
+
 pub(crate) fn serve(pipe: Pipe, permitted: impl Fn() -> bool) -> Result<()> {
     let pid = pipe.peer_pid(true)?;
-    crate::platform::windows::host_service::install::verify_client(pid)?;
-    let session = process::session(pid)?;
+    let caller_session = pipe.peer_session(true)?;
     ensure!(
-        session == process::active_session(),
-        "输入请求不属于当前Windows会话"
+        process::session(pid)? == caller_session,
+        "输入请求会话身份不匹配"
     );
-    let permitted =
-        || permitted() && process::active_session() == session && pipe.queued_bytes().is_ok();
-    let first = pipe.receive::<Request>(&permitted)?;
+    let mode = if caller_session == 0 {
+        process::verify_image(pid)?;
+        ensure!(
+            vault::is_host_process(pid)?,
+            "输入跨会话通道仅接受后台服务核心进程"
+        );
+        CallerMode::Session0HostCore
+    } else {
+        crate::platform::windows::host_service::install::verify_client(pid)?;
+        ensure!(
+            caller_session == process::active_session(),
+            "输入请求不属于当前Windows会话"
+        );
+        CallerMode::SameSession(caller_session)
+    };
+    let client_permitted = || {
+        permitted()
+            && pipe.queued_bytes().is_ok()
+            && match mode {
+                CallerMode::SameSession(s) => process::active_session() == s,
+                CallerMode::Session0HostCore => true,
+            }
+    };
+    let first = pipe.receive::<Request>(&client_permitted)?;
     let Request::Hello { origin } = first else {
         anyhow::bail!("缺少被控服务握手")
     };
     ensure!(origin == pid, "输入来源进程不匹配");
-    let name = crate::product::pipe_name(&format!("Input.Agent.{}", uuid::Uuid::new_v4()));
-    let agent_pipe = Pipe::server(&name, false)?;
-    let agent = process::Agent::start(session, &name)?;
-    let started = Instant::now();
-    agent_pipe
-        .accept(|| permitted() && agent.alive() && started.elapsed() < Duration::from_secs(10))?;
-    ensure!(
-        agent_pipe.peer_pid(true)? == agent.pid,
-        "输入会话进程身份无效"
-    );
-    agent_pipe.send(&Request::Hello { origin }, &permitted)?;
-    pipe.send(&agent_pipe.receive::<Reply>(&permitted)?, &permitted)?;
+
+    let mut backend = WindowsAgentBackend {
+        client_pipe: &pipe,
+        service_permitted: &client_permitted,
+    };
+    let (mut session, hello_reply) = BrokerSession::start(&mut backend, mode, origin)?;
+    pipe.send(&hello_reply, &client_permitted)?;
+
+    let idle_lease = if session.is_cross_session() {
+        CROSS_SESSION_IDLE_LEASE
+    } else {
+        Duration::from_millis(500)
+    };
     let mut last = Instant::now();
     let result = (|| -> Result<()> {
-        while permitted() && agent.alive() && last.elapsed() < Duration::from_millis(500) {
+        while client_permitted() && last.elapsed() < idle_lease {
             if !pipe.available()? {
+                if !session.poll_idle(&mut backend)? {
+                    break;
+                }
                 continue;
             }
-            let request: Request = pipe.receive(&permitted)?;
-            let close = matches!(request, Request::Close);
-            let input = matches!(request, Request::Input { .. });
-            let mut reply = exchange(&agent_pipe, &request, || {
-                permitted() && (!input || pipe.queued_bytes().is_ok_and(|n| n == 0))
-            })?;
-            if reply.sas {
-                reply.sas = false;
-                ensure!(permitted(), "{}", t().features.input_sas_revoked);
-                if let Err(error) =
-                    crate::platform::windows::host_service::service::secure_attention()
-                {
-                    reply.error = Some(error.to_string());
-                }
-            }
-            pipe.send(&reply, &permitted)?;
+            let request: Request = pipe.receive(&client_permitted)?;
+            let (reply, close) = session.handle(&mut backend, request, &client_permitted)?;
+            pipe.send(&reply, &client_permitted)?;
             last = Instant::now();
             if close {
                 break;
@@ -366,9 +457,6 @@ pub(crate) fn serve(pipe: Pipe, permitted: impl Fn() -> bool) -> Result<()> {
         }
         Ok(())
     })();
-    // Closing the app pipe cancels even an idle hold. Let the agent release before
-    // the job handle provides a final crash/timeout boundary.
-    let _ = agent_pipe.send(&Request::Close, || agent.alive());
-    let _ = agent_pipe.receive::<Reply>(|| agent.alive());
+    session.shutdown(&mut backend);
     result
 }

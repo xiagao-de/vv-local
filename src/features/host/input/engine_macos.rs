@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 pub(super) const MIN_HOLD: Duration = Duration::from_millis(150);
 
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Screen {
     pub id: i32,
     pub left: i32,
@@ -35,7 +35,7 @@ impl Screen {
     }
 }
 
-#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Geometry {
     pub current: i32,
     pub screens: Vec<Screen>,

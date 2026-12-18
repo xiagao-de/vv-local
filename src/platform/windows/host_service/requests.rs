@@ -22,9 +22,12 @@ pub(crate) enum Request {
     WolConfigure(crate::platform::windows::wol::setup::AdapterKey),
     /// A handle to a device, duplicated into the caller.
     Device(Device),
-    /// Check that `pid` is the signed-in user's backend in `session`; a
-    /// handle to wait for it ends.
+    /// Check that `pid` is the signed-in user's backend in `session`; returns a
+    /// handle to wait for it plus its verified `(user_sid, logon_id)`.
     UserBackend { session: u32, pid: u32 },
+    /// Query the currently signed-in Windows user `(user_sid, logon_id)` for
+    /// `session`, or `None` if no user is signed in.
+    ActiveUser { session: u32 },
     /// Where the signed-in user's wallpaper is.
     WallpaperSource,
     /// The user's wallpaper, prepared for the device card (JPEG).
@@ -52,6 +55,14 @@ enum Reply {
     Adapters(Vec<crate::platform::windows::wol::setup::Adapter>),
     /// A handle value valid in the caller's process.
     Handle(u64),
+    /// Verified user-backend handle plus its Windows user SID and logon LUID.
+    UserBackend {
+        handle: u64,
+        user_sid: String,
+        logon_id: u64,
+    },
+    /// Current signed-in user `(user_sid, logon_id)` for a Windows session.
+    ActiveUser(Option<(String, u64)>),
     Wallpaper(crate::platform::windows::device_profile::WallpaperSource),
     /// Base64: JSON carries bytes as numbers otherwise.
     Bytes(String),
@@ -106,10 +117,27 @@ pub(crate) fn wol_configure(
     }
 }
 
-/// Verify the user backend `pid` of `session`; a handle to wait on it.
-pub(crate) fn user_backend(session: u32, pid: u32) -> Result<Handle> {
+/// Verify the user backend `pid` of `session`; returns a handle to wait on it
+/// plus the verified Windows `(user_sid, logon_id)`.
+pub(crate) fn user_backend(session: u32, pid: u32) -> Result<(Handle, String, u64)> {
     match ask(Request::UserBackend { session, pid })? {
-        Reply::Handle(value) => Ok(Handle(windows::Win32::Foundation::HANDLE(value as *mut _))),
+        Reply::UserBackend {
+            handle,
+            user_sid,
+            logon_id,
+        } => Ok((
+            Handle(windows::Win32::Foundation::HANDLE(handle as *mut _)),
+            user_sid,
+            logon_id,
+        )),
+        _ => anyhow::bail!("{}", t().system.service_message_invalid),
+    }
+}
+
+/// Query the currently signed-in Windows user `(user_sid, logon_id)` for `session`.
+pub(crate) fn active_user(session: u32) -> Result<Option<(String, u64)>> {
+    match ask(Request::ActiveUser { session })? {
+        Reply::ActiveUser(identity) => Ok(identity),
         _ => anyhow::bail!("{}", t().system.service_message_invalid),
     }
 }

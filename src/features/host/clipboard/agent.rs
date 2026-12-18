@@ -384,14 +384,21 @@ fn worker(
     stop: CancellationToken,
     wake: Arc<Wake>,
 ) -> Result<()> {
+    use crate::features::host::session0::user_isolation::{
+        IsolationAction, UserContextGuard, UserIdentity,
+    };
     // The background host works through the user's agent.
     let system = crate::platform::windows::host_service::resident::is_owner();
+    let session0_mode = system && process::session(std::process::id()).ok() == Some(0);
     let local = if system {
         None
     } else {
         Some(Local::new(wake.clone())?)
     };
-    let mut remote = None;
+    let mut remote: Option<Remote> = None;
+    let mut guard = UserContextGuard::new();
+    let mut retry = std::time::Instant::now();
+    let mut last_identity_check = std::time::Instant::now();
     let result = (|| -> Result<()> {
         while !stop.is_cancelled() {
             let pending = match incoming.try_recv() {
@@ -411,6 +418,57 @@ fn worker(
                         }
                 })
                 .map(|packet| packet.data);
+
+            // Session 0 cross-session isolation: detect session switch, logoff,
+            // user SID/logon change, or dead user-background and flush all old
+            // clipboard state before any new user can bind.
+            if session0_mode && let Some(current) = remote.as_ref() {
+                let active_session = process::active_session();
+                let mut should_detach = !current.agent.alive() || active_session != current.session;
+                if !should_detach && last_identity_check.elapsed() >= Duration::from_millis(500) {
+                    last_identity_check = std::time::Instant::now();
+                    let observed = match crate::platform::windows::host_service::requests::active_user(
+                        active_session,
+                    ) {
+                        Ok(Some((user_sid, logon_id))) => Some(UserIdentity {
+                            session_id: active_session,
+                            user_sid,
+                            logon_id,
+                        }),
+                        Ok(None) => None,
+                        Err(error) => {
+                            tracing::warn!(
+                                %error,
+                                session = active_session,
+                                "failed to verify active clipboard user identity; failing closed"
+                            );
+                            None
+                        }
+                    };
+                    if matches!(
+                        guard.check_active(active_session, observed.as_ref()),
+                        IsolationAction::AbortAndClear(_)
+                    ) {
+                        should_detach = true;
+                    }
+                }
+                if should_detach {
+                    tracing::info!(
+                        old_session = current.session,
+                        active_session,
+                        "clipboard user session changed; tearing down and flushing state"
+                    );
+                    let _ = guard.on_backend_lost();
+                    if let Some(old) = remote.take() {
+                        old.close(false);
+                    }
+                    *super::super::lock(&status) = Status::default();
+                    while incoming.try_recv().is_ok() {}
+                    retry = std::time::Instant::now() + Duration::from_millis(300);
+                    continue;
+                }
+            }
+
             let reply = if let Some(local) = &local {
                 local.update(p.clone())?;
                 if let Some(packet) = packet {
@@ -423,9 +481,12 @@ fn worker(
                 }
             } else {
                 // There is no interactive user before logon. Keep video/input alive, without granting SYSTEM clipboard access.
+                let desktop_ready =
+                    crate::platform::windows::desktop_state::host_desktop_available();
                 if remote.is_none()
                     && ((!p.settings.enabled && !p.pull.enabled && !p.drag.enabled)
-                        || !desktop_available())
+                        || !desktop_ready
+                        || (session0_mode && std::time::Instant::now() < retry))
                 {
                     Reply {
                         wake: None,
@@ -445,16 +506,57 @@ fn worker(
                     }
                 } else {
                     if remote.is_none() {
-                        remote = Some(Remote::new(&stop)?);
+                        match Remote::new(&stop) {
+                            Ok(connected) => {
+                                let transition = guard.bind(connected.agent.identity());
+                                tracing::info!(
+                                    session = connected.session,
+                                    epoch = guard.epoch(),
+                                    ?transition,
+                                    "clipboard user backend attached"
+                                );
+                                last_identity_check = std::time::Instant::now();
+                                remote = Some(connected);
+                            }
+                            Err(error) if session0_mode => {
+                                tracing::debug!(
+                                    %error,
+                                    "session0 clipboard user backend not ready; retrying"
+                                );
+                                retry = std::time::Instant::now() + Duration::from_secs(1);
+                                *super::super::lock(&status) = Status::default();
+                                wake.wait(None, IDLE)?;
+                                continue;
+                            }
+                            Err(error) => return Err(error),
+                        }
                     }
-                    remote.as_mut().unwrap().exchange(
+                    let exchange = remote.as_mut().unwrap().exchange(
                         Request {
-                            policy: p,
+                            policy: p.clone(),
                             packet,
                             close: false,
                         },
                         &stop,
-                    )?
+                    );
+                    match exchange {
+                        Ok(reply) => reply,
+                        Err(error) if session0_mode => {
+                            tracing::info!(
+                                %error,
+                                "session0 clipboard backend detached; clearing state for next user"
+                            );
+                            let _ = guard.on_backend_lost();
+                            if let Some(old) = remote.take() {
+                                old.close(false);
+                            }
+                            *super::super::lock(&status) = Status::default();
+                            while incoming.try_recv().is_ok() {}
+                            retry = std::time::Instant::now() + Duration::from_millis(500);
+                            continue;
+                        }
+                        Err(error) => return Err(error),
+                    }
                 }
             };
             *super::super::lock(&status) = reply.status;
@@ -492,23 +594,7 @@ fn worker(
         Ok(())
     })();
     if let Some(remote) = remote {
-        if result.is_ok() {
-            let _ = super::frame::send(
-                &remote.pipe,
-                Request {
-                    policy: Policy::default(),
-                    packet: None,
-                    close: true,
-                },
-                || true,
-            );
-        }
-        // An incomplete frame cannot be reused for a close request. Close the
-        // data endpoint before waiting for the independent job-finished reply.
-        let Remote { pipe, agent, .. } = remote;
-        drop(pipe);
-        // Wait for OLE cancellation/retention before closing the job.
-        let _ = agent.finish();
+        remote.close(result.is_ok());
     }
     if stop.is_cancelled() { Ok(()) } else { result }
 }
@@ -517,15 +603,18 @@ struct Remote {
     pipe: Pipe,
     wake: Option<Wake>,
     agent: crate::platform::windows::host_service::user_backend::Lease,
+    session: u32,
 }
 impl Remote {
     fn new(stop: &CancellationToken) -> Result<Self> {
+        let session = process::active_session();
+        ensure!(session != u32::MAX, "{}", t().system.service_no_windows_session);
         let name = format!("{}{}", *PREFIX, uuid::Uuid::new_v4().simple());
         let pipe = Pipe::server(&name, true)?;
         let agent = crate::platform::windows::host_service::user_backend::Lease::connect(
             crate::platform::windows::host_service::user_backend::Role::Clipboard,
             &name,
-            process::active_session(),
+            session,
             || !stop.is_cancelled(),
         )?;
         let until = std::time::Instant::now() + Duration::from_secs(10);
@@ -536,7 +625,7 @@ impl Remote {
             t().features.clipboard_agent_pid_mismatch
         );
         ensure!(
-            pipe.peer_session(true)? == process::active_session(),
+            pipe.peer_session(true)? == session && process::active_session() == session,
             "{}",
             t().features.clipboard_agent_session_changed
         );
@@ -544,10 +633,11 @@ impl Remote {
             pipe,
             agent,
             wake: None,
+            session,
         })
     }
     fn exchange(&mut self, request: Request, _stop: &CancellationToken) -> Result<Reply> {
-        let permitted = || self.agent.alive();
+        let permitted = || self.agent.alive() && process::active_session() == self.session;
         super::frame::send(&self.pipe, request, permitted)?;
         let reply: Reply = super::frame::receive(&self.pipe, Duration::from_secs(10), permitted)?;
         if self.wake.is_none()
@@ -562,9 +652,28 @@ impl Remote {
         }
         Ok(reply)
     }
+    fn close(self, send_close: bool) {
+        if send_close {
+            let _ = super::frame::send(
+                &self.pipe,
+                Request {
+                    policy: Policy::default(),
+                    packet: None,
+                    close: true,
+                },
+                || true,
+            );
+        }
+        // An incomplete frame cannot be reused for a close request. Close the
+        // data endpoint before waiting for the independent job-finished reply.
+        let Self { pipe, agent, .. } = self;
+        drop(pipe);
+        // Wait for OLE cancellation/retention before closing the job.
+        let _ = agent.finish();
+    }
 }
 
-pub(crate) fn run(name: &str, parent: u32) -> Result<()> {
+pub(crate) fn run(name: &str, parent: u32, parent_session: u32) -> Result<()> {
     ensure!(
         name.starts_with(PREFIX.as_str()) && name.len() < 150,
         "{}",
@@ -576,12 +685,16 @@ pub(crate) fn run(name: &str, parent: u32) -> Result<()> {
         t().features.clipboard_system_account
     );
     let pipe = Pipe::client(name)?.ok_or_else(|| anyhow::anyhow!("{}", t().features.clipboard_session_ended))?;
-    ensure!(pipe.peer_pid(false)? == parent, "{}", t().features.clipboard_parent_mismatch);
     let session = process::session(std::process::id())?;
-    // A normal user cannot OpenProcess on the SYSTEM resident. Windows supplies
-    // the authenticated pipe peer identity without granting process/token access.
-    // The privileged parent independently accepts only its own newly spawned PID.
-    ensure!(pipe.peer_session(false)? == session, "{}", t().features.clipboard_session_mismatch);
+    // A normal user cannot OpenProcess on the background host. Windows supplies
+    // the authenticated pipe peer PID and session without granting token access.
+    crate::features::host::session0::user_isolation::authorize_role_pipe_peer(
+        session,
+        parent,
+        parent_session,
+        pipe.peer_pid(false)?,
+        pipe.peer_session(false)?,
+    )?;
     let permitted = || {
         crate::platform::windows::host_service::user_backend::permitted()
             && process::active_session() == session

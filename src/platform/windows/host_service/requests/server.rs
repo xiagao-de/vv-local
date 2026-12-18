@@ -76,10 +76,17 @@ fn handle(request: Request, pid: u32) -> Result<Reply> {
         )?),
         Request::Device(device) => Reply::Handle(duplicate_into(open(device)?, pid)?),
         Request::UserBackend { session, pid: backend } => {
-            user_backend::verify(backend, session)?;
+            let (user_sid, logon_id) = user_backend::verify(backend, session)?;
             use windows::Win32::System::Threading::*;
             let process = Handle(unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, backend)? });
-            Reply::Handle(duplicate_into(process, pid)?)
+            Reply::UserBackend {
+                handle: duplicate_into(process, pid)?,
+                user_sid,
+                logon_id,
+            }
+        }
+        Request::ActiveUser { session } => {
+            Reply::ActiveUser(user_backend::active_user_identity(session))
         }
         Request::WallpaperSource => Reply::Wallpaper(crate::platform::windows::device_profile::wallpaper_source()?),
         Request::WallpaperImage(source) => {

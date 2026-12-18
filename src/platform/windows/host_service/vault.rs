@@ -117,6 +117,17 @@ pub(crate) fn is_host_token(token: HANDLE) -> Result<bool> {
     let own = token_sid(token)?;
     Ok(own == "S-1-5-18" || (own == "S-1-5-19" && has_host_sid(Some(token))?))
 }
+/// Whether process `pid` runs under the background host identity (`SYSTEM` or
+/// `LocalService` with the service's own resource-manager SID).
+pub(crate) fn is_host_process(pid: u32) -> Result<bool> {
+    let process = Handle(unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid)? });
+    let mut token = HANDLE::default();
+    unsafe {
+        OpenProcessToken(process.0, TOKEN_QUERY, &mut token)?;
+    }
+    let token = Handle(token);
+    is_host_token(token.0)
+}
 fn has_host_sid(token: Option<HANDLE>) -> Result<bool> {
     let host: Vec<u16> = host_sid()?.encode_utf16().chain(Some(0)).collect();
     let mut psid = PSID::default();

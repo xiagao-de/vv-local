@@ -11,6 +11,8 @@ mod engine;
 mod locks;
 #[cfg(windows)]
 mod pointers;
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) mod rebind;
 pub(crate) mod wire;
 
 use super::{Lease, lock};

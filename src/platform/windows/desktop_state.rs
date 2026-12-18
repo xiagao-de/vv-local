@@ -154,3 +154,16 @@ pub(crate) fn desktop_available() -> bool {
                 .eq_ignore_ascii_case("default")
     }
 }
+
+/// Whether an unlocked interactive user desktop is available from the host's
+/// perspective: in Session 0 (`host-core`) we inspect the active console session
+/// via WTS rather than `OpenInputDesktop` (which always fails in Session 0);
+/// in an interactive session we preserve exact `desktop_available()` behavior.
+#[cfg(feature = "host")]
+pub(crate) fn host_desktop_available() -> bool {
+    if session(std::process::id()).ok() == Some(0) {
+        session_locked() == Some(false)
+    } else {
+        desktop_available()
+    }
+}

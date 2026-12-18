@@ -725,7 +725,9 @@ impl Peer {
         }));
         let peer_transport = transport.clone();
         #[cfg(windows)]
-        if crate::platform::windows::host_service::resident::is_owner() {
+        if crate::platform::windows::host_service::resident::is_owner()
+            && !crate::platform::windows::host_service::session0::enabled()
+        {
             let user_cancel = cancel.clone();
             let user_lease = handle.clone();
             stream_tasks.push(tokio::spawn(async move {
