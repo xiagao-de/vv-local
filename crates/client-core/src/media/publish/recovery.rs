@@ -20,7 +20,7 @@ fn newer(id: u16, than: u16) -> bool {
 }
 
 /// A controller's request for a recovery frame.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Request {
     pub epoch: u8,
     pub decoded: u16,
@@ -30,7 +30,7 @@ pub struct Request {
 }
 
 /// What a controller holds, from its latest feedback.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Held {
     pub epoch: u8,
     pub decoded: u16,

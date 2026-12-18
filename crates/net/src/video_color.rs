@@ -2,7 +2,7 @@
 
 pub(crate) use farwing_rtc_wire::COLOR_SPACE_URI;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct VideoColorSpace {
     pub primaries: u8,
     pub transfer: u8,

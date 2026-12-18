@@ -178,6 +178,126 @@ impl Agent {
             Self::start_role(session, "", "host-resident")
         }
     }
+    /// Launch Session 0 `host-core` strictly as `LocalService` + Service SID
+    /// confined to Session 0 (never switches `TokenSessionId` to a user session,
+    /// never grants `TokenUIAccess`, never opens interactive `WinSta0\Default`).
+    #[allow(dead_code)]
+    pub fn start_host_core() -> Result<Self> {
+        privilege(w!("SeTcbPrivilege"))?;
+        privilege(w!("SeAssignPrimaryTokenPrivilege"))?;
+        privilege(w!("SeIncreaseQuotaPrivilege"))?;
+        let token = host_token(0)?;
+        let job = Handle(unsafe { CreateJobObjectW(None, None)? });
+        let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        unsafe {
+            SetInformationJobObject(
+                job.0,
+                JobObjectExtendedLimitInformation,
+                (&limits as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
+                std::mem::size_of_val(&limits) as u32,
+            )?;
+        }
+        let exe = std::env::current_exe()?;
+        let exe = exe
+            .to_str()
+            .ok_or_else(|| anyhow::anyhow!("{}", t().system.service_invalid_path))?;
+        ensure!(!exe.contains('"'), "{}", t().system.service_invalid_arguments);
+        let stop = {
+            use windows::Win32::Security::Authorization::*;
+            let name: Vec<u16> =
+                crate::product::global_object(&format!("HostCore.Stop.{}", std::process::id()))
+                    .encode_utf16()
+                    .chain(Some(0))
+                    .collect();
+            let sddl: Vec<u16> =
+                format!("D:P(A;;GA;;;SY)(A;;0x00100000;;;{})", super::vault::host_sid()?)
+                    .encode_utf16()
+                    .chain(Some(0))
+                    .collect();
+            let mut descriptor = PSECURITY_DESCRIPTOR::default();
+            unsafe {
+                ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                    PCWSTR(sddl.as_ptr()),
+                    SDDL_REVISION_1,
+                    &mut descriptor,
+                    None,
+                )?;
+            }
+            let attributes = SECURITY_ATTRIBUTES {
+                nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+                lpSecurityDescriptor: descriptor.0,
+                bInheritHandle: false.into(),
+            };
+            let event =
+                unsafe { CreateEventW(Some(&attributes), true, false, PCWSTR(name.as_ptr())) };
+            unsafe {
+                let _ = windows::Win32::Foundation::LocalFree(Some(HLOCAL(descriptor.0)));
+            }
+            Handle(event?)
+        };
+        let mut command: Vec<u16> = format!("\"{exe}\" host-core --parent {}", std::process::id())
+            .encode_utf16()
+            .chain(Some(0))
+            .collect();
+        let path: Vec<u16> = exe.encode_utf16().chain(Some(0)).collect();
+        let startup = STARTUPINFOW {
+            cb: std::mem::size_of::<STARTUPINFOW>() as u32,
+            ..Default::default()
+        };
+        let mut environment = std::ptr::null_mut();
+        unsafe {
+            windows::Win32::System::Environment::CreateEnvironmentBlock(
+                &mut environment,
+                Some(token.0),
+                false,
+            )?;
+        }
+        let data = super::vault::host_data()?;
+        let block = environment_with(
+            environment,
+            &[
+                ("FARWING_SERVICE_PID", std::process::id().to_string()),
+                ("LOCALAPPDATA", data.display().to_string()),
+            ],
+        );
+        unsafe {
+            let _ = windows::Win32::System::Environment::DestroyEnvironmentBlock(environment);
+        }
+        let mut info = PROCESS_INFORMATION::default();
+        unsafe {
+            CreateProcessAsUserW(
+                Some(token.0),
+                PCWSTR(path.as_ptr()),
+                Some(PWSTR(command.as_mut_ptr())),
+                None,
+                None,
+                false,
+                CREATE_NO_WINDOW | CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT,
+                Some(block.as_ptr().cast()),
+                None,
+                &startup,
+                &mut info,
+            )?;
+        }
+        let process = Handle(info.hProcess);
+        let thread = Handle(info.hThread);
+        if let Err(error) = unsafe { AssignProcessToJobObject(job.0, process.0) } {
+            unsafe {
+                let _ = TerminateProcess(process.0, 1);
+            }
+            return Err(error.into());
+        }
+        if unsafe { ResumeThread(thread.0) } == u32::MAX {
+            anyhow::bail!("{}", t().system.service_input_session_start_failed)
+        }
+        Ok(Self {
+            process,
+            pid: info.dwProcessId,
+            _job: job,
+            stop: Some(stop),
+        })
+    }
     pub fn stop_gracefully(self) {
         if let Some(stop) = &self.stop {
             unsafe {

@@ -1,8 +1,8 @@
-use crate::platform::windows::host_service::{pipe, resident, user_backend, vault};
+use crate::platform::windows::host_service::{pipe, resident, session0, user_backend, vault};
 use anyhow::Result;
 use std::sync::atomic::{AtomicBool, Ordering};
 use windows::{
-    Win32::{Foundation::*, System::Services::*},
+    Win32::{Foundation::*, System::RemoteDesktop::WTSSESSION_NOTIFICATION, System::Services::*},
     core::{PWSTR, w},
 };
 static STOP: AtomicBool = AtomicBool::new(false);
@@ -22,13 +22,22 @@ pub(crate) fn run() -> Result<()> {
 }
 unsafe extern "system" fn control(
     code: u32,
-    _event: u32,
-    _data: *mut core::ffi::c_void,
+    event: u32,
+    data: *mut core::ffi::c_void,
     _context: *mut core::ffi::c_void,
 ) -> u32 {
     match code {
         SERVICE_CONTROL_STOP | SERVICE_CONTROL_SHUTDOWN => {
             STOP.store(true, Ordering::Release);
+            NO_ERROR.0
+        }
+        SERVICE_CONTROL_SESSIONCHANGE => {
+            if !data.is_null() {
+                let note = unsafe { &*data.cast::<WTSSESSION_NOTIFICATION>() };
+                if (note.cbSize as usize) >= std::mem::size_of::<WTSSESSION_NOTIFICATION>() {
+                    session0::notify_session_change(event, note.dwSessionId);
+                }
+            }
             NO_ERROR.0
         }
         SERVICE_CONTROL_INTERROGATE => NO_ERROR.0,
@@ -43,7 +52,9 @@ unsafe extern "system" fn main(_argc: u32, _argv: *mut PWSTR) {
         let mut state = SERVICE_STATUS {
             dwServiceType: SERVICE_WIN32_OWN_PROCESS,
             dwCurrentState: SERVICE_RUNNING,
-            dwControlsAccepted: SERVICE_ACCEPT_STOP | SERVICE_ACCEPT_SHUTDOWN,
+            dwControlsAccepted: SERVICE_ACCEPT_STOP
+                | SERVICE_ACCEPT_SHUTDOWN
+                | SERVICE_ACCEPT_SESSIONCHANGE,
             ..Default::default()
         };
         unsafe {

@@ -11,6 +11,7 @@ use crate::media::publish::{
     encode_group::{self, End},
     parameters::{Quality, Target},
     pipeline,
+    publisher::{self, VideoSubscription},
     send_control::{Link, SendControl},
 };
 use crate::media::encoding::Encoded;
@@ -124,7 +125,8 @@ pub(super) fn capture_loop(
     let mut remembered = None::<(&'static str, Option<u32>)>;
     // What this track got over the last second: is it using its budget?
     let mut sent = 0u64;
-    let mut membership = None::<encode_group::Membership>;
+    let video_publisher = publisher::active();
+    let mut membership = None::<Box<dyn VideoSubscription>>;
     // Forwarding just ended: back to this participant's own encoder key.
     let mut forwarded_before = false;
     // A frame went to this participant directly: its viewer has the track a
@@ -144,7 +146,7 @@ pub(super) fn capture_loop(
     while !cancel.is_cancelled() && handle.requested() {
         let ready_seen = business_ready.changes();
         // A pipeline that ended sends its members elsewhere.
-        if let Some(end) = membership.as_ref().and_then(encode_group::Membership::ended) {
+        if let Some(end) = membership.as_deref().and_then(VideoSubscription::ended) {
             let ended = membership.take().map(|m| m.group_key());
             match end {
                 End::Candidate => {
@@ -247,8 +249,8 @@ pub(super) fn capture_loop(
             && wanted.capturing
             && connected.load(Ordering::Acquire)
             && membership
-                .as_ref()
-                .and_then(encode_group::Membership::last_frame)
+                .as_deref()
+                .and_then(VideoSubscription::last_frame)
                 .is_some_and(|at| at.elapsed() < Duration::from_secs(1));
         let mut target = control.target(
             Instant::now(),
@@ -321,8 +323,7 @@ pub(super) fn capture_loop(
                 stream.source != key.source || stream.format != key.format || stream.low != key.low
             } else {
                 // Alone in its pipeline, a member changes it in place.
-                forwarded_before
-                    || (m.wanted != key && !encode_group::REGISTRY.retune(m, &key))
+                forwarded_before || (m.wanted() != &key && !m.retune(&key))
             }
         });
         forwarded_before = forwarding;
@@ -340,9 +341,9 @@ pub(super) fn capture_loop(
                 },
             };
             membership = Some(if forwarding {
-                encode_group::REGISTRY.join_forwarded(key, size, joining)
+                video_publisher.join_forwarded(key, size, joining)
             } else {
-                encode_group::REGISTRY.join(key, size, encode_group::MAX_ENCODERS, joining)
+                video_publisher.join(key, size, encode_group::MAX_ENCODERS, joining)
             });
         }
         let membership = membership.as_mut().context(t().features.peer_shared_group_missing)?;

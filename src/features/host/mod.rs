@@ -7,6 +7,7 @@ pub(crate) mod listen;
 pub(crate) mod annotation;
 pub(crate) mod assist;
 pub(crate) mod audio;
+pub(crate) mod audio_source;
 pub(crate) mod clipboard;
 pub(crate) mod desktop;
 #[cfg(windows)]
@@ -22,6 +23,7 @@ pub(crate) mod microphone;
 pub(crate) mod participants;
 pub(crate) mod peer;
 pub(crate) mod power;
+pub(crate) mod session0;
 mod settings;
 pub(crate) use settings::HostSettings;
 #[cfg(feature = "desktop")]

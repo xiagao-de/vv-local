@@ -294,17 +294,17 @@ impl Audio {
     }
     fn open(
         &self,
-        endpoint: &crate::platform::loopback::Endpoint,
+        session: &dyn super::audio_source::AudioCaptureSession,
+        endpoint: &super::audio_source::AudioEndpointInfo,
         leave: crate::platform::loopback::Leave,
         generation: u64,
         origin: Instant,
-    ) -> anyhow::Result<crate::platform::loopback::Subscription> {
+    ) -> anyhow::Result<Box<dyn super::audio_source::AudioCaptureStream>> {
         let source = self.clone();
         let clock = Mutex::new(None::<(Instant, u32)>);
         self.0.active.store(true, Ordering::Release);
         // One capture per endpoint serves every participant.
-        let capture = crate::platform::loopback::subscribe(
-            endpoint,
+        let capture = session.subscribe(
             leave,
             Arc::new(move |samples, at| {
                 if !source.current(generation) {
@@ -336,21 +336,22 @@ impl Audio {
         )?;
 
         let mut status = lock(&self.0.status);
-        status.device = endpoint.name();
+        status.device = endpoint.name.clone();
         status.capturing = false;
         status.error = None;
         Ok(capture)
     }
     pub fn run(&self) {
-        use crate::platform::loopback::{Devices, Endpoint, Subscription as Capture};
+        use super::audio_source::{self, AudioCaptureSession, AudioCaptureStream, AudioEndpointInfo};
+        let backend = audio_source::active();
         let origin = Instant::now();
         let mut choice = self.0.lease.audio_device_changes();
         let mut selected_device = choice.borrow_and_update().clone();
-        let mut stream: Option<Capture> = None;
+        let mut stream: Option<Box<dyn AudioCaptureStream>> = None;
         // What the open stream leaves out.
         let mut leave = crate::platform::loopback::Leave::Nothing;
-        let mut devices: Option<Devices> = None;
-        let mut endpoint: Option<Endpoint> = None;
+        let mut devices: Option<Box<dyn AudioCaptureSession>> = None;
+        let mut endpoint: Option<AudioEndpointInfo> = None;
         let mut generation = self.0.generation.load(Ordering::Acquire);
         let mut retry = Retry::new(origin);
         let mut next_device_check = origin;
@@ -396,14 +397,14 @@ impl Audio {
                     return Ok(());
                 }
                 if devices.is_none() && retry.ready(now) {
-                    devices = Some(Devices::new()?);
+                    devices = Some(backend.open_session()?);
                     next_device_check = now;
                 }
-                if let Some(monitor) = &devices {
+                if let Some(monitor) = devices.as_mut() {
                     let changed = monitor.changes(endpoint.as_ref().map(|e| e.id.as_str()));
                     if changed.refresh || now >= next_device_check {
                         let selected =
-                            monitor.endpoint(selected_device.as_ref().map(|d| d.id.as_str()))?;
+                            monitor.select(selected_device.as_ref().map(|d| d.id.as_str()))?;
                         let different =
                             endpoint.as_ref().map(|e| &e.id) != selected.as_ref().map(|e| &e.id);
                         if different || changed.rebuild {
@@ -432,9 +433,9 @@ impl Audio {
                     }
                 }
                 if stream.is_none() && retry.ready(now) {
-                    if let Some(endpoint) = &endpoint {
+                    if let (Some(monitor), Some(endpoint)) = (devices.as_deref(), &endpoint) {
                         leave = self.leave(selected_device.is_none());
-                        let capture = self.open(endpoint, leave, generation, origin)?;
+                        let capture = self.open(monitor, endpoint, leave, generation, origin)?;
                         if !self.current(generation) {
                             return Ok(());
                         }

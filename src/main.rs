@@ -375,6 +375,12 @@ enum Commands {
     },
     #[cfg(feature = "desktop")]
     #[command(hide = true)]
+    HostCore {
+        #[arg(long)]
+        parent: u32,
+    },
+    #[cfg(feature = "desktop")]
+    #[command(hide = true)]
     InputAgent {
         #[arg(long)]
         pipe: String,
@@ -929,6 +935,7 @@ fn main() -> Result<()> {
             | Commands::Component { .. }
             | Commands::Service
             | Commands::HostResident { .. }
+            | Commands::HostCore { .. }
             | Commands::InputAgent { .. }
             | Commands::CaptureAgent { .. }
             | Commands::DisplayAgent { .. },
@@ -1080,6 +1087,8 @@ fn main() -> Result<()> {
         Commands::Service => farwing::application::host_service(),
         #[cfg(feature = "desktop")]
         Commands::HostResident { parent } => farwing::application::host_resident(parent),
+        #[cfg(feature = "desktop")]
+        Commands::HostCore { parent } => farwing::application::host_core(parent),
         #[cfg(feature = "desktop")]
         Commands::InputAgent { pipe, parent } => farwing::application::input_agent(&pipe, parent),
         #[cfg(feature = "desktop")]

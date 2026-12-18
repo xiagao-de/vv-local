@@ -35,10 +35,20 @@ pub(crate) fn remote_session() -> bool {
     }
 }
 
+static ACTIVE_SESSION_CACHE: std::sync::OnceLock<
+    std::sync::Mutex<Option<(std::time::Instant, u32)>>,
+> = std::sync::OnceLock::new();
+
+/// Clear the 100 ms active-session cache immediately on `WTSSESSION_CHANGE`.
+#[cfg(feature = "host")]
+pub(crate) fn invalidate_active_session_cache() {
+    if let Some(cache) = ACTIVE_SESSION_CACHE.get() {
+        *cache.lock().unwrap_or_else(|p| p.into_inner()) = None;
+    }
+}
+
 pub(crate) fn active_session() -> u32 {
-    static CACHE: std::sync::OnceLock<std::sync::Mutex<Option<(std::time::Instant, u32)>>> =
-        std::sync::OnceLock::new();
-    let mut cache = CACHE
+    let mut cache = ACTIVE_SESSION_CACHE
         .get_or_init(Default::default)
         .lock()
         .unwrap_or_else(|p| p.into_inner());

@@ -6,7 +6,7 @@ use crate::media::{capture, encoding::Encoded};
 use std::time::{Duration, Instant};
 
 /// What makes two participants' video identical.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Key {
     /// The source (`capture::Source::key`: a screen's output device name).
     pub source: String,
@@ -45,7 +45,7 @@ impl Key {
 }
 
 /// A member's allowance for the next frame.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Vote {
     /// Bandwidth the member's transport can take now (bit/s).
     pub peak: u32,
@@ -155,7 +155,7 @@ pub fn rebase(frame: &Encoded, from: Instant, to: Instant) -> Option<Encoded> {
 
 /// What the pipeline reports about its stream, for the members'
 /// diagnostics and status pushes.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Output {
     pub implementation: i32,
     pub maximum_size: (u32, u32),
@@ -173,7 +173,7 @@ pub struct Output {
 }
 
 /// Why a pipeline ended while it still had members.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum End {
     /// Its encoder failed: the members try another candidate.
     Candidate,

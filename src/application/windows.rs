@@ -35,6 +35,9 @@ pub fn configure_wol(interface: String, mac: String) -> anyhow::Result<()> {
 pub fn host_resident(parent: u32) -> anyhow::Result<()> {
     crate::platform::windows::host_service::resident::run(parent)
 }
+pub fn host_core(parent: u32) -> anyhow::Result<()> {
+    crate::platform::windows::host_service::session0::run_host_core(parent)
+}
 pub fn component_error_code(error: &anyhow::Error) -> Option<i32> {
     if error.is::<crate::platform::windows::host_service::install::ActiveSession>() {
         Some(170)

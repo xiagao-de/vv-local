@@ -35,7 +35,7 @@ impl Quality {
 
 /// What a track encodes at: a tier's size and budget, or the full size at
 /// a custom bitrate.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum Target {
     Tier(Tier),
     Custom {

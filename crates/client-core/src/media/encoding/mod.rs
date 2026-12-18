@@ -95,7 +95,7 @@ impl Backend {
     }
 }
 
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Capability {
     pub adapter: u64,
     pub backend: Backend,
@@ -166,7 +166,7 @@ pub struct FrameControl {
 }
 
 /// Long-term references of a coded frame, as reported by the encoder.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct LtrOutput {
     pub marked: Option<u8>,
     pub used: Option<u8>,

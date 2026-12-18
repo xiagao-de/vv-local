@@ -10,6 +10,7 @@ pub(crate) mod service;
 pub(crate) use crate::platform::activity;
 pub(crate) mod presence;
 pub(crate) mod resident;
+pub(crate) mod session0;
 pub(crate) mod startup;
 pub(crate) mod user_backend;
 pub(crate) mod vault;

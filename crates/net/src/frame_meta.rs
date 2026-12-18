@@ -18,7 +18,7 @@ pub mod flags {
     pub const REF_LTR: u8 = 0x08;
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct FrameMeta {
     pub flags: u8,
     /// Encoder epoch: a new encoder, format or group leader starts a new one.

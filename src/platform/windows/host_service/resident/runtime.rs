@@ -160,7 +160,7 @@ pub(crate) fn supervise(running: impl Fn() -> bool + Sync) -> Result<()> {
                         }
                     }
                 }
-                std::thread::sleep(Duration::from_millis(100));
+                let _ = super::super::session0::wait_session_change(Duration::from_millis(100));
             }
             Ok(())
         })();

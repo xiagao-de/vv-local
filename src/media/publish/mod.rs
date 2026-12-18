@@ -4,6 +4,8 @@
 pub(crate) mod encode_group;
 #[cfg(feature = "host")]
 pub(crate) mod pipeline;
+#[cfg(feature = "host")]
+pub(crate) mod publisher;
 pub(crate) mod sending;
 #[cfg(all(windows, feature = "controller"))]
 pub(crate) mod video;
