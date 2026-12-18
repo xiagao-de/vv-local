@@ -3,6 +3,10 @@
 //! and cross-session user-context SID isolation.
 // Phase 1/2 establish the tested contracts before Phase 3/4 wire the live agent endpoints.
 #[allow(dead_code)]
+pub(crate) mod ipc_audio;
+#[allow(dead_code)]
+pub(crate) mod ipc_video;
+#[allow(dead_code)]
 pub(crate) mod protocol;
 #[allow(dead_code)]
 pub(crate) mod ring_buffer;

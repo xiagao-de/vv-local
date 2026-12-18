@@ -39,6 +39,8 @@ mod gpu_scheduling;
 pub(crate) mod host_lifecycle;
 #[cfg(feature = "host")]
 pub(crate) mod host_service;
+#[cfg(feature = "host")]
+pub(crate) mod session_agent;
 pub(crate) mod input;
 #[cfg(feature = "publish")]
 pub(crate) mod loopback;

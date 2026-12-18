@@ -147,6 +147,10 @@ impl Agent {
     pub fn start_capture(session: u32, pipe: &str) -> Result<Self> {
         Self::start_role(session, pipe, "capture-agent")
     }
+    #[allow(dead_code)]
+    pub fn start_session_agent(session: u32, pipe: &str) -> Result<Self> {
+        Self::start_role(session, pipe, "session-agent")
+    }
     /// One display change on the shown desktop (`display::secure`).
     pub fn start_display(session: u32, job: &str) -> Result<Self> {
         ensure!(
@@ -350,8 +354,8 @@ impl Agent {
                     (&session as *const u32).cast(),
                     4,
                 )?;
-                if role == "host-resident" {
-                    // Only the already privileged interactive resident draws
+                if role == "host-resident" || role == "session-agent" {
+                    // Only the already privileged interactive resident/session-agent draws
                     // host overlays. GUI/files/clipboard keep their user token.
                     let enabled = 1u32;
                     if let Err(error) = SetTokenInformation(

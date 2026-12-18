@@ -397,6 +397,14 @@ enum Commands {
     },
     #[cfg(feature = "desktop")]
     #[command(hide = true)]
+    SessionAgent {
+        #[arg(long)]
+        pipe: String,
+        #[arg(long)]
+        parent: u32,
+    },
+    #[cfg(feature = "desktop")]
+    #[command(hide = true)]
     DisplayAgent {
         #[arg(long)]
         job: String,
@@ -938,6 +946,7 @@ fn main() -> Result<()> {
             | Commands::HostCore { .. }
             | Commands::InputAgent { .. }
             | Commands::CaptureAgent { .. }
+            | Commands::SessionAgent { .. }
             | Commands::DisplayAgent { .. },
         ) => true,
         #[cfg(feature = "host")]
@@ -1094,6 +1103,10 @@ fn main() -> Result<()> {
         #[cfg(feature = "desktop")]
         Commands::CaptureAgent { pipe, parent } => {
             farwing::application::capture_agent(&pipe, parent)
+        }
+        #[cfg(feature = "desktop")]
+        Commands::SessionAgent { pipe, parent } => {
+            farwing::application::session_agent(&pipe, parent)
         }
         #[cfg(feature = "desktop")]
         Commands::DisplayAgent { job, parent: _ } => {
@@ -1623,7 +1636,7 @@ mod tests {
             accepts(&["wol-configure", "--interface", "test", "--mac", "test"]),
             cfg!(feature = "desktop")
         );
-        for command in ["input-agent", "capture-agent"] {
+        for command in ["input-agent", "capture-agent", "session-agent"] {
             assert_eq!(
                 accepts(&[command, "--pipe", "test", "--parent", "1"]),
                 cfg!(feature = "desktop"),

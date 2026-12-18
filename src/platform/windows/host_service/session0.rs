@@ -234,6 +234,30 @@ impl SharedRingShm {
             total_bytes: self.total_bytes as u64,
         })
     }
+
+    /// Best-effort cleanup of handles previously duplicated into `target_pid` if delivery fails.
+    pub(crate) fn revoke_duplicated(target_pid: u32, shm_handle: u64, frame_event_handle: u64) {
+        let Ok(target) = unsafe { OpenProcess(PROCESS_DUP_HANDLE, false, target_pid) }.map(Handle)
+        else {
+            return;
+        };
+        for raw in [shm_handle, frame_event_handle] {
+            if raw == 0 {
+                continue;
+            }
+            unsafe {
+                let _ = DuplicateHandle(
+                    target.0,
+                    HANDLE(raw as *mut _),
+                    HANDLE::default(),
+                    std::ptr::null_mut(),
+                    0,
+                    false,
+                    DUPLICATE_CLOSE_SOURCE,
+                );
+            }
+        }
+    }
 }
 
 impl Drop for SharedRingShm {

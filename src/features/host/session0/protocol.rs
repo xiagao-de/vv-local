@@ -44,6 +44,58 @@ impl SessionChangeReason {
     }
 }
 
+/// Bootstrap payload sent by Session 0 `FarwingHostService` (`SYSTEM`) to a newly
+/// spawned `session-agent` (`SYSTEM`, `TokenSessionId=N`) over a one-shot `SYSTEM`-only
+/// bootstrap pipe so anonymous duplicated handles never appear on the command line.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct SessionAgentBootstrap {
+    pub protocol_version: u32,
+    pub session_id: u32,
+    pub generation: u64,
+    pub control_pipe: String,
+    pub core_pid: u32,
+    /// Duplicated anonymous file-mapping handle valid inside `session-agent`.
+    pub shm_handle: u64,
+    /// Duplicated anonymous auto-reset Win32 Event handle valid inside `session-agent`.
+    pub frame_event_handle: u64,
+    pub shm_bytes: u64,
+}
+
+/// Reply sent by `session-agent` after binding SHM and creating its `control_pipe`
+/// listener, guaranteeing `host-core` can connect immediately without racing.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct SessionAgentBootstrapAck {
+    pub ok: bool,
+    pub error: Option<String>,
+}
+
+/// Serializable host annotation context forwarded from Session 0 `host-core`
+/// to `session-agent` (`TokenUIAccess = 1` in Session N).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub(crate) struct AnnotationContext {
+    pub allowed: bool,
+    pub current: i32,
+    pub screens: Vec<Screen>,
+}
+
+/// Serializable mirror of `features::host::annotation::Refusal`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum AnnotationRefusal {
+    SignedOut,
+    Locked,
+    NotAllowed,
+    Off,
+    Invalid,
+    Failed,
+}
+
+/// Serializable summary of an interactive-session audio playback endpoint.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct AudioDeviceInfo {
+    pub id: String,
+    pub name: String,
+}
+
 /// Supervisor notifications from Session 0 `FarwingHostService` (`SYSTEM`) to
 /// Session 0 `host-core` (`LocalService` + Service SID).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -119,6 +171,7 @@ pub(crate) enum CoreToAgent {
         bitrate_bps: u32,
     },
     SetVirtualHdr {
+        request_id: u64,
         identity: String,
         enabled: bool,
     },
@@ -127,7 +180,10 @@ pub(crate) enum CoreToAgent {
         summary: String,
     },
     AnnotationCommand {
-        payload: Vec<u8>,
+        request_id: u64,
+        context: AnnotationContext,
+        /// Prost-encoded `protocol::annotation::Annotation` frames.
+        ops: Vec<Vec<u8>>,
     },
     Shutdown,
 }
@@ -164,7 +220,22 @@ pub(crate) enum AgentToCore {
     },
     AudioStatus {
         capturing: bool,
+        #[serde(default)]
+        endpoint_id: String,
         device: String,
+        error: Option<String>,
+        #[serde(default)]
+        devices: Vec<AudioDeviceInfo>,
+    },
+    VirtualHdrResult {
+        request_id: u64,
+        changed: bool,
+        error: Option<String>,
+    },
+    AnnotationResult {
+        request_id: u64,
+        /// One entry per input op (`None` = Ok, `Some(refusal)` = refused).
+        outcomes: Vec<Option<AnnotationRefusal>>,
         error: Option<String>,
     },
     FrameAvailable {
@@ -294,6 +365,20 @@ mod tests {
                 exclude_calls: true,
                 bitrate_bps: 128_000,
             },
+            CoreToAgent::SetVirtualHdr {
+                request_id: 42,
+                identity: "virtual-0".into(),
+                enabled: true,
+            },
+            CoreToAgent::AnnotationCommand {
+                request_id: 43,
+                context: AnnotationContext {
+                    allowed: true,
+                    current: 0,
+                    screens: vec![screen.clone()],
+                },
+                ops: vec![vec![0x08, 0x01]],
+            },
             CoreToAgent::Shutdown,
         ];
         for msg in downlink {
@@ -324,12 +409,55 @@ mod tests {
                 timestamp_rtp: 960,
                 opus: vec![1, 2, 3, 4],
             },
+            AgentToCore::AudioStatus {
+                capturing: true,
+                endpoint_id: "ep-default".into(),
+                device: "Speakers".into(),
+                error: None,
+                devices: vec![AudioDeviceInfo {
+                    id: "ep-default".into(),
+                    name: "Speakers".into(),
+                }],
+            },
+            AgentToCore::VirtualHdrResult {
+                request_id: 42,
+                changed: true,
+                error: None,
+            },
+            AgentToCore::AnnotationResult {
+                request_id: 43,
+                outcomes: vec![None, Some(AnnotationRefusal::Locked)],
+                error: None,
+            },
         ];
         for msg in uplink {
             let wire = encode_message(&msg).unwrap();
             let decoded: AgentToCore = decode_message(&wire).unwrap();
             assert_eq!(decoded, msg);
         }
+
+        let boot = SessionAgentBootstrap {
+            protocol_version: PROTOCOL_VERSION,
+            session_id: 2,
+            generation: 5,
+            control_pipe: r"\\.\pipe\Farwing.Session0.Agent.boot".into(),
+            core_pid: 999,
+            shm_handle: 0x1111,
+            frame_event_handle: 0x2222,
+            shm_bytes: 16 * 1024 * 1024 + 64,
+        };
+        assert_eq!(
+            decode_message::<SessionAgentBootstrap>(&encode_message(&boot).unwrap()).unwrap(),
+            boot
+        );
+        let ack = SessionAgentBootstrapAck {
+            ok: true,
+            error: None,
+        };
+        assert_eq!(
+            decode_message::<SessionAgentBootstrapAck>(&encode_message(&ack).unwrap()).unwrap(),
+            ack
+        );
 
         let sup = ServiceToCore::AgentAttached {
             session_id: 2,

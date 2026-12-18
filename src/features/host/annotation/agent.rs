@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use tokio_util::sync::CancellationToken;
 
 #[derive(Default)]
-pub(super) struct Backend {
+pub(crate) struct Backend {
     local: Option<Local>,
 }
 impl Backend {
