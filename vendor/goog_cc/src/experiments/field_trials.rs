@@ -65,6 +65,10 @@ pub struct FieldTrials {
     /// WebRTC-DontIncreaseDelayBasedBweInAlr
     pub no_bitrate_increase_in_alr: bool,
 
+    /// Clamp delay-based overuse decreases during ALR to `current_bitrate * beta`
+    /// and respect the reduction interval instead of collapsing to idle throughput.
+    pub clamp_alr_overuse_decrease: bool,
+
     /// WebRTC-Bwe-EstimateBoundedIncrease
     pub estimate_bounded_increase: EstimateBoundedIncrease,
 
@@ -115,6 +119,7 @@ impl Default for FieldTrials {
             trendline_estimator_settings: TrendlineEstimatorSettings::default(),
             bwe_back_off_factor: BweBackOffFactor::default(),
             no_bitrate_increase_in_alr: false,
+            clamp_alr_overuse_decrease: false,
             estimate_bounded_increase: EstimateBoundedIncrease::default(),
             min_alloc_as_lower_bound: true,
             ignore_probes_lower_than_network_state_estimate: true,

@@ -984,7 +984,7 @@ impl Peer {
             && let Some(route) = self.transport.route_class()
         {
             let device = self.handle.controller_device();
-            let estimate = self.transport.estimate();
+            let estimate = self.transport.stable_estimate();
             let tier = screens::Screens::settled_tier(&self.reports);
             tokio::task::spawn_blocking(move || {
                 super::bandwidth::remember(&device, route, estimate);

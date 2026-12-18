@@ -462,9 +462,13 @@ impl Transport {
             us => Some(Duration::from_micros(us)),
         }
     }
-    /// The congestion controller's current target, for the next session.
+    /// The congestion controller's current target.
     pub fn estimate(&self) -> u32 {
         lock(&self.0.controller).estimates().0
+    }
+    /// The congestion controller's recent stable target, for the next session.
+    pub fn stable_estimate(&self) -> u32 {
+        lock(&self.0.controller).stable_estimate()
     }
     pub fn automatic_rates(&self) -> NetworkSample {
         let (target, lower, loss, _generation) = lock(&self.0.controller).estimates();

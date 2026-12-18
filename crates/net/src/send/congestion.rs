@@ -52,6 +52,10 @@ pub(super) struct Controller {
     pub feedback_count: u64,
     /// The last `farwing::rate` debug line.
     logged_at: Option<Timestamp>,
+    /// Recent 1 Hz samples of `target` on the current route, so teardown
+    /// remembers a stable session estimate rather than a transient dip.
+    estimate_history: VecDeque<u32>,
+    estimate_sampled_at: Option<Timestamp>,
 }
 struct Tracked {
     packet: SentPacket,
@@ -67,6 +71,7 @@ impl Controller {
         field_trials.robust_throughput_estimator_settings.enabled = false;
         field_trials.rapid_recovery_experiment = true;
         field_trials.no_bitrate_increase_in_alr = false;
+        field_trials.clamp_alr_overuse_decrease = true;
         field_trials.add_pacing_to_congestion_window_pushback = true;
         field_trials.alr_experiment_settings.pacing_factor = 1.6;
         field_trials.alr_experiment_settings.max_paced_queue_time = 6;
@@ -137,6 +142,8 @@ impl Controller {
             burst: super::burst::Burst::default(),
             feedback_count: 0,
             logged_at: None,
+            estimate_history: VecDeque::with_capacity(ESTIMATE_HISTORY_SAMPLES),
+            estimate_sampled_at: None,
         }
     }
     fn now(&self) -> Timestamp {
@@ -219,6 +226,8 @@ impl Controller {
         self.pressure = Pressure::default();
         self.burst = super::burst::Burst::default();
         self.probes.clear();
+        self.estimate_history.clear();
+        self.estimate_sampled_at = None;
         self.apply(update);
     }
     /// The last video stream paused (audio only). Its bounds would leave
@@ -282,6 +291,33 @@ impl Controller {
             self.loss,
             self.generation,
         )
+    }
+    /// Median target bitrate over recent 1 Hz samples on the current route,
+    /// falling back to the instantaneous target if no samples were collected.
+    pub fn stable_estimate(&self) -> u32 {
+        if self.estimate_history.is_empty() {
+            return self.target;
+        }
+        let mut samples: Vec<u32> = self.estimate_history.iter().copied().collect();
+        samples.sort_unstable();
+        samples[samples.len() / 2]
+    }
+    fn record_estimate_sample(&mut self, now: Timestamp) {
+        if !self.available || !self.video_configured || self.video_paused || self.feedback_count == 0
+        {
+            return;
+        }
+        if self
+            .estimate_sampled_at
+            .is_some_and(|at| now - at < TimeDelta::from_seconds(1))
+        {
+            return;
+        }
+        self.estimate_sampled_at = Some(now);
+        if self.estimate_history.len() >= ESTIMATE_HISTORY_SAMPLES {
+            self.estimate_history.pop_front();
+        }
+        self.estimate_history.push_back(self.target);
     }
     pub fn next_sequence(&mut self) -> i64 {
         let seq = self.sequence;
@@ -347,6 +383,7 @@ impl Controller {
             pacer_queue: Some(DataSize::from_bytes(queued_bytes as i64)),
         });
         self.apply(update);
+        self.record_estimate_sample(now);
         self.rescue_probe();
     }
     /// The first probes of a path can measure nothing when a few of their
@@ -518,6 +555,8 @@ impl Controller {
 const RESCUE_PROBES: i32 = 3;
 /// Cluster ids of those probes, apart from GoogCC's own (counted from 1).
 const RESCUE_PROBE_ID: i32 = 1 << 30;
+/// Rolling window (seconds at 1 Hz) for the stable session bandwidth memory.
+const ESTIMATE_HISTORY_SAMPLES: usize = 30;
 
 fn constraints(
     at_time: Timestamp,
@@ -717,5 +756,34 @@ mod tests {
         // Without a pause, the audio's bounds do apply.
         c.configure(audio, false);
         assert!(c.target <= 256_000, "{}", c.target);
+    }
+
+    #[test]
+    fn stable_estimate_resists_teardown_dip_and_clears_on_route_change() {
+        let mut c = Controller::new(video(3_000_000), 300_000);
+        c.network(true);
+        c.configure(video(3_000_000), true);
+        // Before any feedback samples, stable_estimate falls back to current target.
+        assert_eq!(c.stable_estimate(), c.target);
+
+        c.feedback_count = 1;
+        let mut t = Timestamp::from_seconds(10);
+        c.target = 7_530_000;
+        for _ in 0..10 {
+            c.record_estimate_sample(t);
+            t += TimeDelta::from_seconds(1);
+        }
+        // A transient drop right before teardown must not poison the remembered bitrate.
+        c.target = 300_000;
+        for _ in 0..2 {
+            c.record_estimate_sample(t);
+            t += TimeDelta::from_seconds(1);
+        }
+        assert_eq!(c.stable_estimate(), 7_530_000);
+
+        // Route change discards samples from the previous route.
+        c.route_changed();
+        assert_eq!(c.stable_estimate(), c.target);
+        assert!(c.estimate_history.is_empty());
     }
 }

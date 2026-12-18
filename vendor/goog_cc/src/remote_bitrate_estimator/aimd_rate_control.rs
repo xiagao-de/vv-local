@@ -97,6 +97,9 @@ pub struct AimdRateControl {
     // Allow the delay based estimate to only increase as long as application
     // limited region (alr) is not detected.
     no_bitrate_increase_in_alr: bool,
+    // In ALR, avoid slamming the estimate straight down to idle throughput on
+    // transient delay spikes (e.g. TCP/TLS relay jitter).
+    clamp_alr_overuse_decrease: bool,
     last_decrease: Option<DataRate>,
 
     // Field trials
@@ -122,6 +125,7 @@ impl Default for AimdRateControl {
             rtt: Self::DEFAULT_RTT,
             send_side: false,
             no_bitrate_increase_in_alr: false,
+            clamp_alr_overuse_decrease: false,
             network_estimate: None,
             last_decrease: None,
             disable_estimate_bounded_increase: false,
@@ -144,6 +148,7 @@ impl AimdRateControl {
             send_side,
             beta: field_trials.bwe_back_off_factor.backoff_factor,
             no_bitrate_increase_in_alr: field_trials.no_bitrate_increase_in_alr,
+            clamp_alr_overuse_decrease: field_trials.clamp_alr_overuse_decrease,
             use_current_estimate_as_min_upper_bound: field_trials
                 .estimate_bounded_increase
                 .use_current_estimate_as_min_upper_bound,
@@ -199,6 +204,9 @@ impl AimdRateControl {
             .clamp(TimeDelta::from_millis(10), TimeDelta::from_millis(200));
         if at_time - self.time_last_bitrate_change >= bitrate_reduction_interval {
             return true;
+        }
+        if self.clamp_alr_overuse_decrease && self.in_alr {
+            return false;
         }
         if self.valid_estimate() {
             // TODO(terelius/holmer): Investigate consequences of increasing
@@ -375,6 +383,15 @@ impl AimdRateControl {
                     decreased_bitrate -= DataRate::from_kilobits_per_sec(5);
                 }
 
+                let alr_floor = self.current_bitrate * self.beta;
+                let alr_clamped = self.clamp_alr_overuse_decrease
+                    && self.in_alr
+                    && self.bitrate_is_initialized
+                    && decreased_bitrate < alr_floor;
+                if alr_clamped {
+                    decreased_bitrate = alr_floor;
+                }
+
                 if decreased_bitrate > self.current_bitrate {
                     // TODO(terelius): The link_capacity estimate may be based on old
                     // throughput measurements. Relying on them may lead to unnecessary
@@ -395,14 +412,15 @@ impl AimdRateControl {
                         self.last_decrease = Some(DataRate::zero());
                     }
                 }
-                if estimated_throughput < self.link_capacity.lower_bound() {
-                    // The current throughput is far from the estimated link capacity. Clear
-                    // the estimate to allow an immediate update in OnOveruseDetected.
-                    self.link_capacity.reset();
-                }
-
                 self.bitrate_is_initialized = true;
-                self.link_capacity.on_overuse_detected(estimated_throughput);
+                if !alr_clamped {
+                    if estimated_throughput < self.link_capacity.lower_bound() {
+                        // The current throughput is far from the estimated link capacity. Clear
+                        // the estimate to allow an immediate update in OnOveruseDetected.
+                        self.link_capacity.reset();
+                    }
+                    self.link_capacity.on_overuse_detected(estimated_throughput);
+                }
                 // Stay on hold until the pipes are cleared.
                 self.rate_control_state = RateControlState::Hold;
                 self.time_last_bitrate_change = at_time;
@@ -915,5 +933,88 @@ mod test {
             now += TimeDelta::from_millis(100);
         }
         assert!(aimd_rate_control.latest_estimate() > network_estimate.link_capacity_upper);
+    }
+
+    #[test]
+    fn alr_overuse_decrease_is_clamped_and_rate_limited() {
+        let field_trials = FieldTrials {
+            clamp_alr_overuse_decrease: true,
+            ..Default::default()
+        };
+        let mut aimd = AimdRateControl::new(&field_trials, true);
+        let mut now = INITIAL_TIME;
+        let initial = DataRate::from_bits_per_sec(7_530_000);
+        let idle_throughput = DataRate::from_bits_per_sec(500_000);
+        aimd.set_rtt(TimeDelta::from_millis(200));
+        aimd.set_estimate(initial, now);
+        aimd.set_in_application_limited_region(true);
+
+        // Normal update refreshes time_last_bitrate_change.
+        aimd.update(
+            RateControlInput::new(BandwidthUsage::Normal, Some(idle_throughput)),
+            now,
+        );
+
+        // Brief jitter (< 200ms) during ALR must not bypass the reduction interval
+        // even though idle throughput is far below 50% of current_bitrate.
+        now += TimeDelta::from_millis(50);
+        assert!(!aimd.time_to_reduce_further(now, idle_throughput));
+
+        // Once the reduction interval elapses, decrease is clamped to current * beta
+        // instead of collapsing to idle_throughput * beta (~420 kbps).
+        now += TimeDelta::from_millis(150);
+        assert!(aimd.time_to_reduce_further(now, idle_throughput));
+        let after_one = aimd.update(
+            RateControlInput::new(BandwidthUsage::Overusing, Some(idle_throughput)),
+            now,
+        );
+        assert_eq!(after_one, initial * FRACTION_AFTER_OVERUSE);
+
+        // Immediate follow-up feedback (30ms later) must not cascade another drop.
+        now += TimeDelta::from_millis(30);
+        assert!(!aimd.time_to_reduce_further(now, idle_throughput));
+
+        // Sustained overuse over several seconds still converges downward toward
+        // the real bottleneck rate.
+        for _ in 0..16 {
+            now += TimeDelta::from_millis(200);
+            assert!(aimd.time_to_reduce_further(now, idle_throughput));
+            aimd.update(
+                RateControlInput::new(BandwidthUsage::Overusing, Some(idle_throughput)),
+                now,
+            );
+        }
+        assert!(
+            aimd.latest_estimate() < DataRate::from_bits_per_sec(600_000),
+            "sustained overuse should still back off, got {:?}",
+            aimd.latest_estimate()
+        );
+    }
+
+    #[test]
+    fn non_alr_overuse_keeps_immediate_throughput_backoff() {
+        let field_trials = FieldTrials {
+            clamp_alr_overuse_decrease: true,
+            ..Default::default()
+        };
+        let mut aimd = AimdRateControl::new(&field_trials, true);
+        let mut now = INITIAL_TIME;
+        let initial = DataRate::from_bits_per_sec(7_530_000);
+        let bottleneck = DataRate::from_bits_per_sec(1_500_000);
+        aimd.set_rtt(TimeDelta::from_millis(200));
+        aimd.set_estimate(initial, now);
+        aimd.set_in_application_limited_region(false);
+
+        now += TimeDelta::from_millis(50);
+        // Outside ALR, severe throughput shortfall (< 50%) still backs off immediately.
+        assert!(aimd.time_to_reduce_further(now, bottleneck));
+        let decreased = aimd.update(
+            RateControlInput::new(BandwidthUsage::Overusing, Some(bottleneck)),
+            now,
+        );
+        assert_eq!(
+            decreased,
+            bottleneck * FRACTION_AFTER_OVERUSE - DataRate::from_kilobits_per_sec(5)
+        );
     }
 }
