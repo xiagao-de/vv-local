@@ -275,6 +275,7 @@ fn ensure_idle(service: &Sc) -> Result<()> {
             .position(|c| *c == 0)
             .unwrap_or(entry.szExeFile.len());
         if !(entry.th32ProcessID == resident
+            || entry.th32ProcessID == std::process::id()
             || entry.th32ParentProcessID != state.dwProcessId
             || !String::from_utf16_lossy(&entry.szExeFile[..len]).eq_ignore_ascii_case(
                 deployment::image()?

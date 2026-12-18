@@ -165,6 +165,13 @@ impl Pipe {
         match unsafe { ConnectNamedPipe(self.handle.0, Some(&mut op)) } {
             Ok(()) => Ok(()),
             Err(e) if e.code() == ERROR_PIPE_CONNECTED.to_hresult() => Ok(()),
+            Err(e) if e.code() == ERROR_NO_DATA.to_hresult() => {
+                // Client opened and closed the pipe before ConnectNamedPipe ran;
+                // reset the instance from Closing back to Disconnected so the next
+                // accept does not spin forever returning ERROR_NO_DATA.
+                let _ = unsafe { DisconnectNamedPipe(self.handle.0) };
+                Err(e.into())
+            }
             // A listener waits for its next client most of the time: look at
             // `permitted` (shutdown, deadlines) less often than during I/O.
             Err(e) if e.code() == ERROR_IO_PENDING.to_hresult() => self
