@@ -5,8 +5,8 @@ compile_error!("Farwing currently supports Windows and macOS only");
 
 pub mod product;
 
-pub const APP_NAME: &str = product::PRODUCT_NAME;
-pub(crate) const VIEWER_TITLE_PREFIX: &str = "Farwing — ";
+pub const APP_NAME: &str = product::BRAND_NAME;
+pub(crate) const VIEWER_TITLE_PREFIX: &str = "VV近程 — ";
 // `concat!` cannot read constants; keep the viewer title prefix in sync here.
 const _: () = assert!(starts_with(VIEWER_TITLE_PREFIX, APP_NAME));
 const fn starts_with(text: &str, prefix: &str) -> bool {

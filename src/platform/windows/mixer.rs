@@ -62,7 +62,7 @@ fn mixer_session(id: &str) -> Option<ISimpleAudioVolume> {
         let manager: IAudioSessionManager = device.Activate(CLSCTX_ALL, None).ok()?;
         if let Ok(control) = manager.GetAudioSessionControl(None, 0) {
             let _ = control.SetDisplayName(
-                &HSTRING::from(crate::product::PRODUCT_NAME),
+                &HSTRING::from(crate::product::BRAND_NAME),
                 std::ptr::null(),
             );
             if let Ok(exe) = std::env::current_exe() {

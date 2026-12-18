@@ -143,7 +143,7 @@ impl Window {
             let hwnd = CreateWindowExW(
                 WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
                 CLASS,
-                w!("Farwing"),
+                w!("VV近程"),
                 WS_POPUP,
                 area.right - width - scale(MARGIN),
                 area.bottom - height - scale(MARGIN),

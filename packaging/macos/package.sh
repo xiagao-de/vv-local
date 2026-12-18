@@ -121,10 +121,11 @@ cleanup() {
 }
 trap cleanup EXIT
 
-APP_STAGE="${STAGE_DIR}/Farwing.app"
+APP_BUNDLE_NAME="VV近程.app"
+APP_STAGE="${STAGE_DIR}/${APP_BUNDLE_NAME}"
 mkdir -p "${APP_STAGE}/Contents/MacOS" "${APP_STAGE}/Contents/Resources"
 
-echo "==> Assembling Farwing.app (v${VERSION}, ${ARCH})..."
+echo "==> Assembling ${APP_BUNDLE_NAME} (v${VERSION}, ${ARCH})..."
 cp "${BINARY_PATH}" "${APP_STAGE}/Contents/MacOS/Farwing"
 chmod 755 "${APP_STAGE}/Contents/MacOS/Farwing"
 printf 'APPL????' > "${APP_STAGE}/Contents/PkgInfo"
@@ -156,7 +157,7 @@ else
     echo "warning: ${ICON_SRC} not found; bundle will use generic macOS icon" >&2
 fi
 
-echo "==> Signing Farwing.app (identity=${SIGN_IDENTITY})..."
+echo "==> Signing ${APP_BUNDLE_NAME} (identity=${SIGN_IDENTITY})..."
 if [[ "${SIGN_IDENTITY}" == "-" ]]; then
     codesign --force --deep --sign - "${APP_STAGE}"
     echo "note: ad-hoc signed ('-'). For stable Keychain ACL & TCC grants across rebuilds,"
@@ -167,12 +168,12 @@ else
 fi
 codesign --verify --deep --strict --verbose=2 "${APP_STAGE}"
 
-APP_OUT="${OUT_DIR}/Farwing.app"
-rm -rf "${APP_OUT}"
+APP_OUT="${OUT_DIR}/${APP_BUNDLE_NAME}"
+rm -rf "${APP_OUT}" "${OUT_DIR}/Farwing.app"
 mv "${APP_STAGE}" "${APP_OUT}"
 
 if [[ "${SKIP_SMOKE}" -eq 0 ]]; then
-    echo "==> Verifying packaged Farwing.app..."
+    echo "==> Verifying packaged ${APP_BUNDLE_NAME}..."
     "${APP_OUT}/Contents/MacOS/Farwing" --version
     "${APP_OUT}/Contents/MacOS/Farwing" probe
 fi
@@ -182,7 +183,7 @@ if [[ "${SKIP_DMG}" -eq 0 ]]; then
     DMG_OUT="${OUT_DIR}/${DMG_NAME}"
     DMG_STAGE="${STAGE_DIR}/dmg-root"
     mkdir -p "${DMG_STAGE}"
-    cp -R "${APP_OUT}" "${DMG_STAGE}/Farwing.app"
+    cp -R "${APP_OUT}" "${DMG_STAGE}/${APP_BUNDLE_NAME}"
     ln -s /Applications "${DMG_STAGE}/Applications"
 
     echo "==> Creating ${DMG_NAME}..."

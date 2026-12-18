@@ -19,7 +19,7 @@ export default function Connect() {
               <Copy text={info.public_url} />
             </Row>
             <Row label={t.account.name}>{info.instance_name}</Row>
-            <Row label={t.account.version}>Farwing Server {info.version}</Row>
+            <Row label={t.account.version}>VV近程 Server {info.version}</Row>
             {info.tls_fingerprint && (
               <Row label={m.fingerprint}>
                 <Copy text={info.tls_fingerprint} display={<span className="small">{info.tls_fingerprint}</span>} />
@@ -36,7 +36,7 @@ export default function Connect() {
                 <div className="list-item" key={d.id}>
                   <div className="grow">
                     <div>
-                      Farwing {platformText(d.platform)} {d.version}
+                      VV近程 {platformText(d.platform)} {d.version}
                     </div>
                     <div className="small muted">{m.published(dateTime(d.published_at))}</div>
                   </div>

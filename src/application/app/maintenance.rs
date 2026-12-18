@@ -162,7 +162,7 @@ pub(crate) fn report_error(error: &anyhow::Error) {
         MessageBoxW(
             None,
             PCWSTR(text.as_ptr()),
-            w!("Farwing"),
+            w!("VV近程"),
             MB_OK | MB_ICONERROR | MB_SETFOREGROUND,
         );
     }

@@ -86,7 +86,7 @@ impl DeviceCenterApp {
             LegalDocument::License => (
                 "Copyright and License Notice",
                 concat!(
-                    "Farwing is licensed under the GNU Affero General Public License v3.0 only.\n\n",
+                    "VV近程 (vv-local) is derived from Farwing and licensed under the GNU Affero General Public License v3.0 only.\n\n",
                     include_str!("../../../../LICENSE"),
                 ),
             ),

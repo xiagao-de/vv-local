@@ -33,16 +33,16 @@
     <key>NSSupportsAutomaticGraphicsSwitching</key>
     <true/>
     <key>NSScreenCaptureUsageDescription</key>
-    <string>Farwing needs Screen Recording permission to capture and stream your macOS displays to authorized remote viewers.</string>
+    <string>VV近程 (vv-local) needs Screen Recording permission to capture and stream your macOS displays to authorized remote viewers.</string>
     <key>NSAccessibilityUsageDescription</key>
-    <string>Farwing needs Accessibility permission to inject remote keyboard and mouse input when acting as a controlled host.</string>
+    <string>VV近程 (vv-local) needs Accessibility permission to inject remote keyboard and mouse input when acting as a controlled host.</string>
     <key>NSMicrophoneUsageDescription</key>
-    <string>Farwing needs Microphone permission when you explicitly enable microphone forwarding.</string>
+    <string>VV近程 (vv-local) needs Microphone permission when you explicitly enable microphone forwarding.</string>
     <key>NSCameraUsageDescription</key>
-    <string>Farwing uses your camera to stream video to remote viewers you authorize.</string>
+    <string>VV近程 (vv-local) uses your camera to stream video to remote viewers you authorize.</string>
     <key>NSCameraUseContinuityCameraDeviceType</key>
     <true/>
     <key>NSLocalNetworkUsageDescription</key>
-    <string>Farwing uses the local network to discover and connect directly to Farwing devices on your LAN.</string>
+    <string>VV近程 (vv-local) uses the local network to discover and connect directly to VV近程 (vv-local) devices on your LAN.</string>
 </dict>
 </plist>

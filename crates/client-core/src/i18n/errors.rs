@@ -429,7 +429,7 @@ pub const ZH_CN: Errors = Errors {
     no_access_code: "对方未开启访问码",
     host_busy: "对方正在处理另一个连接请求",
     host_locked: "对方的电脑已锁定",
-    host_app_closed: "对方未打开 Farwing 设备中心",
+    host_app_closed: "对方未打开 VV近程 设备中心",
     pairing_declined: "对方未同意配对",
     pairing_recently_declined: "对方刚拒绝过配对",
     code_locked: "访问码错误次数过多，暂时无法连接",
@@ -439,7 +439,7 @@ pub const ZH_CN: Errors = Errors {
     server_certificate_changed: "服务器证书与固定的指纹不一致",
     client_outdated: "客户端版本过旧，请更新客户端",
     server_outdated: "服务器版本过旧，请升级服务器",
-    not_farwing_server: "该地址不是 Farwing 服务器",
+    not_farwing_server: "该地址不是 VV近程 服务器",
 };
 
 pub const EN: Errors = Errors {
@@ -556,7 +556,7 @@ pub const EN: Errors = Errors {
     no_access_code: "The device has no access code",
     host_busy: "The device is handling another connection request",
     host_locked: "The other computer is locked",
-    host_app_closed: "Farwing isn't open on the other device",
+    host_app_closed: "vv-local isn't open on the other device",
     pairing_declined: "Pairing was declined",
     pairing_recently_declined: "Pairing was declined recently",
     code_locked: "Too many incorrect access codes; try again later",
@@ -566,7 +566,7 @@ pub const EN: Errors = Errors {
     server_certificate_changed: "The server's certificate doesn't match the pinned fingerprint",
     client_outdated: "This client is too old for the server; update the client",
     server_outdated: "The server is too old for this client; update the server",
-    not_farwing_server: "This address isn't a Farwing server",
+    not_farwing_server: "This address isn't a vv-local server",
 };
 
 #[cfg(test)]

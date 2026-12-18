@@ -1216,7 +1216,7 @@ extern "C" void *fw_macos_tray_create(FWTrayCallback callback, void *user_data) 
     tray.item = [[NSStatusBar systemStatusBar] statusItemWithLength:NSVariableStatusItemLength];
     if (!tray.item) return nullptr;
     tray.item.button.title = @"FW";
-    tray.item.menu = [[NSMenu alloc] initWithTitle:@"Farwing"];
+    tray.item.menu = [[NSMenu alloc] initWithTitle:@"VV近程"];
     return (__bridge_retained void *)tray;
 }
 

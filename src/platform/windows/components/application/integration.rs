@@ -40,7 +40,7 @@ pub(super) fn register(enabled: bool) -> Result<()> {
             let image = image()?;
             for (name, value) in [
                 ("DisplayName", crate::product::CLIENT_NAME.into()),
-                ("Publisher", crate::product::PRODUCT_NAME.into()),
+                ("Publisher", crate::product::BRAND_NAME.into()),
                 ("DisplayVersion", crate::product::VERSION.into()),
                 ("InstallLocation", directory()?.display().to_string()),
                 ("DisplayIcon", format!("\"{}\",0", image.display())),
@@ -92,7 +92,8 @@ pub(super) fn shortcuts(enabled: bool) -> Result<()> {
     let image = image()?;
     for id in [&FOLDERID_Desktop, &FOLDERID_Programs] {
         let root = folder(id)?;
-        let path = root.join(format!("{}.lnk", crate::product::PRODUCT_NAME));
+        let path = root.join(format!("{}.lnk", crate::product::BRAND_NAME));
+        let legacy_path = root.join(format!("{}.lnk", crate::product::PRODUCT_NAME));
         let link: IShellLinkW =
             unsafe { CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)? };
         let file: IPersistFile = link.cast()?;
@@ -117,17 +118,46 @@ pub(super) fn shortcuts(enabled: bool) -> Result<()> {
             );
         }
         if enabled {
-            std::fs::create_dir_all(root)?;
+            std::fs::create_dir_all(&root)?;
             unsafe {
                 link.SetPath(PCWSTR(wide(&image.to_string_lossy()).as_ptr()))?;
                 link.SetArguments(w!("gui"))?;
                 link.SetWorkingDirectory(PCWSTR(wide(&directory()?.to_string_lossy()).as_ptr()))?;
-                link.SetDescription(PCWSTR(wide(crate::product::PRODUCT_NAME).as_ptr()))?;
+                link.SetDescription(PCWSTR(wide(crate::product::BRAND_NAME).as_ptr()))?;
                 link.SetIconLocation(PCWSTR(wide(&image.to_string_lossy()).as_ptr()), 0)?;
                 file.Save(PCWSTR(wide(&path.to_string_lossy()).as_ptr()), true)?;
             }
         } else if path.exists() {
-            std::fs::remove_file(path)?;
+            std::fs::remove_file(&path)?;
+        }
+        // Clean up legacy `Farwing.lnk` when it points to this installation so upgrades do not leave duplicate shortcuts.
+        if legacy_path != path && legacy_path.exists() {
+            let legacy_link: IShellLinkW =
+                unsafe { CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)? };
+            let legacy_file: IPersistFile = legacy_link.cast()?;
+            if unsafe {
+                legacy_file.Load(
+                    PCWSTR(wide(&legacy_path.to_string_lossy()).as_ptr()),
+                    STGM_READ,
+                )
+            }
+            .is_ok()
+            {
+                let mut target = [0u16; 32768];
+                if unsafe { legacy_link.GetPath(&mut target, std::ptr::null_mut(), 0) }.is_ok() {
+                    if let Some(end) = target.iter().position(|c| *c == 0) {
+                        let target = PathBuf::from(String::from_utf16_lossy(&target[..end]));
+                        if target == image
+                            || crate::platform::windows::notifications::owns_shortcut(
+                                &legacy_link,
+                                &target,
+                            )
+                        {
+                            let _ = std::fs::remove_file(&legacy_path);
+                        }
+                    }
+                }
+            }
         }
     }
     Ok(())
@@ -142,6 +172,7 @@ pub(super) fn refresh_icons() {
     let mut paths = vec![image];
     for id in [&FOLDERID_Desktop, &FOLDERID_Programs] {
         if let Ok(root) = folder(id) {
+            paths.push(root.join(format!("{}.lnk", crate::product::BRAND_NAME)));
             paths.push(root.join(format!("{}.lnk", crate::product::PRODUCT_NAME)));
         }
     }

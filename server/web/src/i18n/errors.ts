@@ -158,7 +158,7 @@ const zhReasons = {
   no_access_code: '对方未开启访问码',
   host_busy: '对方正在处理另一个连接请求',
   host_locked: '对方的电脑已锁定',
-  host_app_closed: '对方未打开 Farwing 设备中心',
+  host_app_closed: '对方未打开 VV近程 设备中心',
   pairing_declined: '对方未同意配对',
   pairing_recently_declined: '对方刚拒绝过配对',
   code_locked: (minutes: Param) =>
@@ -257,7 +257,7 @@ const enReasons: Reasons = {
   no_access_code: 'The device has no access code',
   host_busy: 'The device is handling another connection request',
   host_locked: 'The other computer is locked',
-  host_app_closed: "Farwing isn't open on the other device",
+  host_app_closed: "vv-local isn't open on the other device",
   pairing_declined: 'Pairing was declined',
   pairing_recently_declined: 'Pairing was declined recently',
   code_locked: (minutes) =>

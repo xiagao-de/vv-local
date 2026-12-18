@@ -433,7 +433,7 @@ if [[ "${MODE}" == "full" && "${SKIP_PACKAGE}" -eq 0 ]]; then
             arm64) ARCH="aarch64" ;;
             *) ARCH="${RAW_ARCH}" ;;
         esac
-        APP_OUT="${ROOT_DIR}/target/dist/Farwing.app"
+        APP_OUT="${ROOT_DIR}/target/dist/VV近程.app"
         DMG_OUT="${ROOT_DIR}/target/dist/vv-local-v${VERSION}-macos-${ARCH}.dmg"
         SHA_OUT="${DMG_OUT}.sha256"
         if [[ -d "${APP_OUT}" && -f "${DMG_OUT}" && -f "${SHA_OUT}" ]] \
@@ -450,7 +450,7 @@ if [[ "${MODE}" == "full" && "${SKIP_PACKAGE}" -eq 0 ]]; then
     # TC-L0-07: Version parity across Cargo.toml, Info.plist, and binary
     t0="$(now_secs)"
     l0_07_log="${WORK_DIR}/tc-l0-07.log"
-    APP_OUT="${ROOT_DIR}/target/dist/Farwing.app"
+    APP_OUT="${ROOT_DIR}/target/dist/VV近程.app"
     if [[ -x "${APP_OUT}/Contents/MacOS/Farwing" ]]; then
         plist_short="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "${APP_OUT}/Contents/Info.plist" 2>/dev/null || true)"
         plist_ver="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "${APP_OUT}/Contents/Info.plist" 2>/dev/null || true)"
@@ -463,7 +463,7 @@ if [[ "${MODE}" == "full" && "${SKIP_PACKAGE}" -eq 0 ]]; then
             record_result "TC-L0-07" "全链路版本号一致性核对" "FAIL" "$(( $(now_secs) - t0 ))" "版本号不一致" "${l0_07_log}"
         fi
     else
-        record_result "TC-L0-07" "全链路版本号一致性核对" "FAIL" "$(( $(now_secs) - t0 ))" "Farwing.app 二进制不存在"
+        record_result "TC-L0-07" "全链路版本号一致性核对" "FAIL" "$(( $(now_secs) - t0 ))" "VV近程.app 二进制不存在"
     fi
 else
     record_result "TC-L0-06" "macOS .app/.dmg 打包与签名校验" "SKIP" "0" "quick 模式或已传 --skip-package"
@@ -704,10 +704,10 @@ PY
     fi
 
     # TC-L2-08: Packaged .app Finder -psn_ tolerance
-    if [[ "${MODE}" == "full" && "${SKIP_PACKAGE}" -eq 0 && -x "${ROOT_DIR}/target/dist/Farwing.app/Contents/MacOS/Farwing" ]]; then
+    if [[ "${MODE}" == "full" && "${SKIP_PACKAGE}" -eq 0 && -x "${ROOT_DIR}/target/dist/VV近程.app/Contents/MacOS/Farwing" ]]; then
         t0="$(now_secs)"
         l2_08_log="${WORK_DIR}/tc-l2-08.log"
-        if "${ROOT_DIR}/target/dist/Farwing.app/Contents/MacOS/Farwing" -psn_0_123456 --version >"${l2_08_log}" 2>&1 \
+        if "${ROOT_DIR}/target/dist/VV近程.app/Contents/MacOS/Farwing" -psn_0_123456 --version >"${l2_08_log}" 2>&1 \
             && grep -q "${VERSION}" "${l2_08_log}"; then
             record_result "TC-L2-08" ".app Finder -psn_ 参数容错" "PASS" "$(( $(now_secs) - t0 ))" "过滤 -psn_ 并正常返回 ${VERSION}"
         else

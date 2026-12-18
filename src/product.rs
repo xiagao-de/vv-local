@@ -16,8 +16,11 @@ use std::sync::OnceLock;
 #[cfg(windows)]
 use windows::core::PCWSTR;
 
-/// Brand and directory name (`%LOCALAPPDATA%\Farwing`, `Local\Farwing.*`).
+/// Technical directory and kernel-object identifier (`%LOCALAPPDATA%\Farwing`, `Local\Farwing.*`).
+/// Kept unchanged for seamless upgrades, service/driver compatibility, and existing user profiles.
 pub const PRODUCT_NAME: &str = "Farwing";
+/// User-visible application brand name shown in window titles, tray tooltips, shortcuts, and dialogs.
+pub const BRAND_NAME: &str = "VV近程";
 
 pub(crate) fn icon_pixels() -> &'static image::RgbaImage {
     static ICON: OnceLock<image::RgbaImage> = OnceLock::new();
@@ -28,8 +31,8 @@ pub(crate) fn icon_pixels() -> &'static image::RgbaImage {
     })
 }
 
-/// Full client name for descriptive text.
-pub const CLIENT_NAME: &str = "Farwing Client";
+/// Full client name for descriptive text and Windows Installed Apps.
+pub const CLIENT_NAME: &str = "VV近程 (vv-local)";
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub(crate) const ARCH: &str = std::env::consts::ARCH;
 #[cfg(windows)]
@@ -164,12 +167,12 @@ pub fn is_default_profile() -> bool {
 }
 
 /// Product name for user-visible places that must tell profiles apart, such as
-/// the notification-area tooltip: `Farwing` or `Farwing (<profile>)`.
+/// the notification-area tooltip: `VV近程` or `VV近程 (<profile>)`.
 pub fn display_name() -> String {
     if is_default_profile() {
-        PRODUCT_NAME.to_owned()
+        BRAND_NAME.to_owned()
     } else {
-        format!("{PRODUCT_NAME} ({})", profile())
+        format!("{BRAND_NAME} ({})", profile())
     }
 }
 

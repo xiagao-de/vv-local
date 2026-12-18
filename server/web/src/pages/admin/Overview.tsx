@@ -16,7 +16,7 @@ export default function AdminOverview() {
   const onOff = (on: boolean) => (on ? <Badge tone="green">{t.common.on}</Badge> : <Badge>{t.common.off}</Badge>);
   return (
     <div className="stack">
-      <PageHeader title={t.nav.adminHome} subtitle={`${data.instance_name} · Farwing Server ${data.version}`} />
+      <PageHeader title={t.nav.adminHome} subtitle={`${data.instance_name} · VV近程 Server ${data.version}`} />
       {error && <Alert tone="amber">{t.common.refreshFailed(error)}</Alert>}
       <div className="grid grid-stats">
         <Stat
