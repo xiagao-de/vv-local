@@ -1,43 +1,68 @@
-// VV近程 (vv-local) horizontal brand lockup: indigo VV tile beside geometric vv-local wordmark.
+// VV近程 (vv-local) horizontal brand lockup: Indigo Wing VV icon beside vv-local wordmark.
 
-const LEFT_V =
-  'M 6.77 17.11 L 22.39 79.05 Q 23.00 82.00 26.20 82.00 L 34.30 82.00 Q 37.50 82.00 38.45 78.95 L 58.05 17.05 Q 59.00 14.00 55.80 14.00 L 46.70 14.00 Q 43.50 14.00 42.58 17.07 L 31.42 54.43 Q 30.50 57.50 29.88 54.36 L 22.62 17.14 Q 22.00 14.00 18.80 14.00 L 9.20 14.00 Q 6.00 14.00 6.77 17.11 Z';
+const LEFT_WING =
+  'M 12.07 23.72 Q 11.50 22.50 12.80 22.88 L 24.90 26.42 Q 26.20 26.80 26.81 28.00 L 40.59 55.00 Q 41.20 56.20 41.77 54.98 L 54.43 28.02 Q 55.00 26.80 56.30 26.42 L 68.50 22.88 Q 69.80 22.50 69.25 23.73 L 45.75 76.27 Q 45.20 77.50 43.85 77.50 L 38.55 77.50 Q 37.20 77.50 36.63 76.28 Z';
 
-const RIGHT_V =
-  'M 69.77 17.11 L 85.39 79.05 Q 86.00 82.00 89.20 82.00 L 97.30 82.00 Q 100.50 82.00 101.45 78.95 L 121.05 17.05 Q 122.00 14.00 118.80 14.00 L 109.70 14.00 Q 106.50 14.00 105.58 17.07 L 94.42 54.43 Q 93.50 57.50 92.88 54.36 L 85.62 17.14 Q 85.00 14.00 81.80 14.00 L 72.20 14.00 Q 69.00 14.00 69.77 17.11 Z';
+const RIGHT_WING =
+  'M 30.77 23.72 Q 30.20 22.50 31.50 22.88 L 43.60 26.42 Q 44.90 26.80 45.51 28.00 L 59.29 55.00 Q 59.90 56.20 60.47 54.98 L 73.13 28.02 Q 73.70 26.80 75.00 26.42 L 87.20 22.88 Q 88.50 22.50 87.95 23.73 L 64.45 76.27 Q 63.90 77.50 62.55 77.50 L 57.25 77.50 Q 55.90 77.50 55.33 76.28 Z';
+
+const WORDMARK_D =
+  'M0.0 23.97H13.65L26.79 60.45H26.99L40.23 23.97H53.47L33.56 74.0H20.22Z M55.55 23.97H69.21L82.34 60.45H82.55L95.78 23.97H109.02L89.11 74.0H75.77Z M138.20 53.68H113.19V43.05H138.20Z M149.56 -4.79H162.07V74.0H149.56Z M170.72 48.78Q170.72 42.84 172.86 37.99Q174.99 33.14 178.64 29.70Q182.29 26.26 187.29 24.39Q192.30 22.51 197.92 22.51Q203.55 22.51 208.55 24.39Q213.56 26.26 217.21 29.70Q220.85 33.14 222.99 37.99Q225.13 42.84 225.13 48.78Q225.13 54.72 222.99 59.62Q220.85 64.52 217.21 68.01Q213.56 71.50 208.55 73.48Q203.55 75.46 197.92 75.46Q192.30 75.46 187.29 73.48Q182.29 71.50 178.64 68.01Q174.99 64.52 172.86 59.62Q170.72 54.72 170.72 48.78ZM183.44 48.78Q183.44 51.70 184.32 54.61Q185.21 57.53 186.98 59.83Q188.75 62.12 191.46 63.58Q194.17 65.04 197.92 65.04Q201.68 65.04 204.39 63.58Q207.10 62.12 208.87 59.83Q210.64 57.53 211.53 54.61Q212.41 51.70 212.41 48.78Q212.41 45.86 211.53 42.99Q210.64 40.13 208.87 37.83Q207.10 35.54 204.39 34.13Q201.68 32.73 197.92 32.73Q194.17 32.73 191.46 34.13Q188.75 35.54 186.98 37.83Q185.21 40.13 184.32 42.99Q183.44 45.86 183.44 48.78Z M267.96 37.83Q266.50 35.75 263.59 34.34Q260.67 32.94 257.65 32.94Q254.21 32.94 251.60 34.34Q248.99 35.75 247.27 38.04Q245.55 40.34 244.72 43.20Q243.89 46.07 243.89 48.99Q243.89 51.90 244.77 54.77Q245.66 57.64 247.43 59.93Q249.20 62.22 251.86 63.63Q254.52 65.04 258.06 65.04Q260.98 65.04 263.90 63.89Q266.82 62.74 268.59 60.55L276.41 68.48Q273.28 71.81 268.43 73.64Q263.59 75.46 257.96 75.46Q252.43 75.46 247.48 73.69Q242.53 71.92 238.83 68.48Q235.13 65.04 233.00 60.14Q230.86 55.24 230.86 48.99Q230.86 42.94 233.00 38.04Q235.13 33.14 238.78 29.70Q242.43 26.26 247.27 24.39Q252.12 22.51 257.65 22.51Q263.17 22.51 268.33 24.60Q273.49 26.68 276.51 30.33Z M312.05 67.64H311.74Q309.86 70.98 305.69 73.11Q301.52 75.25 296.21 75.25Q293.19 75.25 289.90 74.47Q286.62 73.69 283.86 71.86Q281.10 70.04 279.27 67.07Q277.45 64.10 277.45 59.72Q277.45 54.09 280.63 50.76Q283.81 47.42 288.81 45.65Q293.81 43.88 299.91 43.31Q306.01 42.73 311.84 42.73V41.48Q311.84 36.79 308.45 34.55Q305.07 32.31 300.38 32.31Q296.42 32.31 292.77 33.98Q289.12 35.65 286.72 38.04L280.26 30.43Q284.54 26.47 290.11 24.49Q295.69 22.51 301.42 22.51Q308.09 22.51 312.42 24.39Q316.74 26.26 319.24 29.29Q321.74 32.31 322.73 36.06Q323.72 39.81 323.72 43.57V74.0H312.05ZM311.84 51.17H309.03Q306.01 51.17 302.67 51.44Q299.34 51.70 296.52 52.58Q293.71 53.47 291.83 55.08Q289.95 56.70 289.95 59.51Q289.95 61.28 290.74 62.48Q291.52 63.68 292.77 64.41Q294.02 65.14 295.58 65.45Q297.15 65.77 298.71 65.77Q305.17 65.77 308.51 62.33Q311.84 58.89 311.84 52.95Z M335.08 -4.79H347.59V74.0H335.08Z';
 
 export function BrandLogo({ height = 22 }: { height?: number }) {
   return (
     <svg
       className="brand-logo"
       height={height}
-      width={(height * 760) / 160}
-      viewBox="20 18 760 160"
+      width={(height * 540) / 140}
+      viewBox="12 12 540 140"
       role="img"
       aria-label="vv-local"
     >
       <defs>
-        <linearGradient id="vvWebTileGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-          <stop offset="0%" stopColor="#818CF8" />
-          <stop offset="55%" stopColor="#4F46E5" />
-          <stop offset="100%" stopColor="#3730A3" />
+        <linearGradient id="vvWebBg" x1="10%" y1="6%" x2="90%" y2="96%">
+          <stop offset="0%" stopColor="#5B53F0" />
+          <stop offset="46%" stopColor="#3B31B4" />
+          <stop offset="100%" stopColor="#19164B" />
+        </linearGradient>
+        <radialGradient id="vvWebGlow" cx="24%" cy="18%" r="72%">
+          <stop offset="0%" stopColor="#818CF8" stopOpacity="0.42" />
+          <stop offset="55%" stopColor="#4F46E5" stopOpacity="0.08" />
+          <stop offset="100%" stopColor="#0F0E33" stopOpacity="0" />
+        </radialGradient>
+        <radialGradient id="vvWebAura" cx="62%" cy="56%" r="36%">
+          <stop offset="0%" stopColor="#38BDF8" stopOpacity="0.42" />
+          <stop offset="100%" stopColor="#38BDF8" stopOpacity="0" />
+        </radialGradient>
+        <linearGradient id="vvWebRim" x1="0%" y1="0%" x2="100%" y2="100%">
+          <stop offset="0%" stopColor="#C7D2FE" stopOpacity="0.58" />
+          <stop offset="50%" stopColor="#818CF8" stopOpacity="0.22" />
+          <stop offset="100%" stopColor="#6366F1" stopOpacity="0.32" />
+        </linearGradient>
+        <linearGradient id="vvWebCyan" x1="34%" y1="20%" x2="76%" y2="82%">
+          <stop offset="0%" stopColor="#CCFBF1" />
+          <stop offset="28%" stopColor="#7CE8FF" />
+          <stop offset="72%" stopColor="#38BDF8" />
+          <stop offset="100%" stopColor="#1D8FE1" />
+        </linearGradient>
+        <linearGradient id="vvWebWhite" x1="18%" y1="18%" x2="62%" y2="84%">
+          <stop offset="0%" stopColor="#FFFFFF" />
+          <stop offset="55%" stopColor="#EEF4FF" />
+          <stop offset="100%" stopColor="#CBD5E8" />
         </linearGradient>
       </defs>
-      <rect x="24" y="22" width="152" height="152" rx="34" fill="url(#vvWebTileGrad)" />
-      <g transform="translate(44 54) scale(0.875)">
-        <path fill="#FFFFFF" d={LEFT_V} />
-        <path fill="#E0F2FE" d={RIGHT_V} />
+      <g transform="translate(18 18) scale(1.28)">
+        <rect x="0" y="0" width="100" height="100" rx="23" fill="url(#vvWebBg)" />
+        <rect x="0" y="0" width="100" height="100" rx="23" fill="url(#vvWebGlow)" />
+        <rect x="0" y="0" width="100" height="100" rx="23" fill="url(#vvWebAura)" />
+        <rect x="1.5" y="1.5" width="97" height="97" rx="21.5" fill="none" stroke="url(#vvWebRim)" strokeWidth="1.5" />
+        <path d={RIGHT_WING} fill="url(#vvWebCyan)" />
+        <path d="M 30.9 23.0 L 44.5 27.1 L 59.6 57.5 L 56.7 76.2 Z" fill="#FFFFFF" opacity="0.22" />
+        <path d={LEFT_WING} fill="url(#vvWebWhite)" />
+        <path d="M 12.2 23.0 L 25.8 27.1 L 40.9 57.5 L 38.0 76.2 Z" fill="#FFFFFF" opacity="0.52" />
       </g>
-      <g transform="translate(218 36) scale(1.06)" fill="none" stroke="currentColor" strokeWidth={14} strokeLinecap="round" strokeLinejoin="round">
-        <path d="M 10 38 L 34 106 L 58 38" />
-        <path d="M 78 38 L 102 106 L 126 38" />
-        <line x1="150" y1="74" x2="180" y2="74" />
-        <line x1="206" y1="14" x2="206" y2="108" />
-        <circle cx="266" cy="73" r="34" />
-        <path d="M 381.5 50.5 A 34 34 0 1 0 381.5 95.5" />
-        <circle cx="438" cy="73" r="34" />
-        <line x1="472" y1="39" x2="472" y2="108" />
-        <line x1="496" y1="14" x2="496" y2="108" />
+      <g transform="translate(182 35)">
+        <path d={WORDMARK_D} fill="currentColor" />
       </g>
     </svg>
   );

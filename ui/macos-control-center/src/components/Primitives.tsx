@@ -1,4 +1,4 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useId } from 'react';
 import { X, Monitor, Laptop, Terminal } from 'lucide-react';
 import { startWindowDrag, zoomWindow } from '../types';
 
@@ -248,26 +248,63 @@ export function Modal({
   );
 }
 
+const VV_WING_LEFT =
+  'M 12.07 23.72 Q 11.50 22.50 12.80 22.88 L 24.90 26.42 Q 26.20 26.80 26.81 28.00 L 40.59 55.00 Q 41.20 56.20 41.77 54.98 L 54.43 28.02 Q 55.00 26.80 56.30 26.42 L 68.50 22.88 Q 69.80 22.50 69.25 23.73 L 45.75 76.27 Q 45.20 77.50 43.85 77.50 L 38.55 77.50 Q 37.20 77.50 36.63 76.28 Z';
+const VV_WING_RIGHT =
+  'M 30.77 23.72 Q 30.20 22.50 31.50 22.88 L 43.60 26.42 Q 44.90 26.80 45.51 28.00 L 59.29 55.00 Q 59.90 56.20 60.47 54.98 L 73.13 28.02 Q 73.70 26.80 75.00 26.42 L 87.20 22.88 Q 88.50 22.50 87.95 23.73 L 64.45 76.27 Q 63.90 77.50 62.55 77.50 L 57.25 77.50 Q 55.90 77.50 55.33 76.28 Z';
+
 export function BrandLogo({ size = 24 }: { size?: number }) {
+  const uid = useId().replace(/:/g, '');
   return (
-    <svg width={size} height={size} viewBox="0 0 32 32" fill="none" role="img" aria-label="vv-local">
+    <svg width={size} height={size} viewBox="0 0 100 100" fill="none" role="img" aria-label="vv-local">
       <defs>
-        <linearGradient id="vvLogoGrad" x1="0" y1="0" x2="32" y2="32" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#818CF8" />
-          <stop offset="55%" stopColor="#4F46E5" />
-          <stop offset="100%" stopColor="#312E81" />
+        <linearGradient id={`${uid}Bg`} x1="10%" y1="6%" x2="90%" y2="96%">
+          <stop offset="0%" stopColor="#5B53F0" />
+          <stop offset="46%" stopColor="#3B31B4" />
+          <stop offset="100%" stopColor="#19164B" />
         </linearGradient>
+        <radialGradient id={`${uid}Glow`} cx="24%" cy="18%" r="72%">
+          <stop offset="0%" stopColor="#818CF8" stopOpacity="0.42" />
+          <stop offset="55%" stopColor="#4F46E5" stopOpacity="0.08" />
+          <stop offset="100%" stopColor="#0F0E33" stopOpacity="0" />
+        </radialGradient>
+        <radialGradient id={`${uid}Aura`} cx="62%" cy="56%" r="36%">
+          <stop offset="0%" stopColor="#38BDF8" stopOpacity="0.42" />
+          <stop offset="100%" stopColor="#38BDF8" stopOpacity="0" />
+        </radialGradient>
+        <linearGradient id={`${uid}Rim`} x1="0%" y1="0%" x2="100%" y2="100%">
+          <stop offset="0%" stopColor="#C7D2FE" stopOpacity="0.58" />
+          <stop offset="50%" stopColor="#818CF8" stopOpacity="0.22" />
+          <stop offset="100%" stopColor="#6366F1" stopOpacity="0.32" />
+        </linearGradient>
+        <linearGradient id={`${uid}Cyan`} x1="34%" y1="20%" x2="76%" y2="82%">
+          <stop offset="0%" stopColor="#CCFBF1" />
+          <stop offset="28%" stopColor="#7CE8FF" />
+          <stop offset="72%" stopColor="#38BDF8" />
+          <stop offset="100%" stopColor="#1D8FE1" />
+        </linearGradient>
+        <linearGradient id={`${uid}White`} x1="18%" y1="18%" x2="62%" y2="84%">
+          <stop offset="0%" stopColor="#FFFFFF" />
+          <stop offset="55%" stopColor="#EEF4FF" />
+          <stop offset="100%" stopColor="#CBD5E8" />
+        </linearGradient>
+        <filter id={`${uid}Drop`} x="-20%" y="-20%" width="140%" height="140%">
+          <feDropShadow dx="1.4" dy="2.6" stdDeviation="2.2" floodColor="#090B24" floodOpacity="0.48" />
+        </filter>
       </defs>
-      <rect x="2" y="2" width="28" height="28" rx="7.5" fill="url(#vvLogoGrad)" />
-      <g transform="translate(5.2 8.2) scale(0.168)">
-        <path
-          fill="#FFFFFF"
-          d="M 6.77 17.11 L 22.39 79.05 Q 23.00 82.00 26.20 82.00 L 34.30 82.00 Q 37.50 82.00 38.45 78.95 L 58.05 17.05 Q 59.00 14.00 55.80 14.00 L 46.70 14.00 Q 43.50 14.00 42.58 17.07 L 31.42 54.43 Q 30.50 57.50 29.88 54.36 L 22.62 17.14 Q 22.00 14.00 18.80 14.00 L 9.20 14.00 Q 6.00 14.00 6.77 17.11 Z"
-        />
-        <path
-          fill="#E0F2FE"
-          d="M 69.77 17.11 L 85.39 79.05 Q 86.00 82.00 89.20 82.00 L 97.30 82.00 Q 100.50 82.00 101.45 78.95 L 121.05 17.05 Q 122.00 14.00 118.80 14.00 L 109.70 14.00 Q 106.50 14.00 105.58 17.07 L 94.42 54.43 Q 93.50 57.50 92.88 54.36 L 85.62 17.14 Q 85.00 14.00 81.80 14.00 L 72.20 14.00 Q 69.00 14.00 69.77 17.11 Z"
-        />
+      <rect x="2" y="2" width="96" height="96" rx="23" fill={`url(#${uid}Bg)`} />
+      <rect x="2" y="2" width="96" height="96" rx="23" fill={`url(#${uid}Glow)`} />
+      <rect x="2" y="2" width="96" height="96" rx="23" fill={`url(#${uid}Aura)`} />
+      <rect x="3.5" y="3.5" width="93" height="93" rx="21.5" fill="none" stroke={`url(#${uid}Rim)`} strokeWidth="1.6" />
+      <g>
+        <path d={VV_WING_RIGHT} fill={`url(#${uid}Cyan)`} />
+        <path d="M 30.9 23.0 L 44.5 27.1 L 59.6 57.5 L 56.7 76.2 Z" fill="#FFFFFF" opacity="0.22" />
+        <path d={VV_WING_RIGHT} fill="none" stroke="#E0F7FF" strokeOpacity="0.62" strokeWidth="0.9" />
+      </g>
+      <g filter={`url(#${uid}Drop)`}>
+        <path d={VV_WING_LEFT} fill={`url(#${uid}White)`} />
+        <path d="M 12.2 23.0 L 25.8 27.1 L 40.9 57.5 L 38.0 76.2 Z" fill="#FFFFFF" opacity="0.52" />
+        <path d={VV_WING_LEFT} fill="none" stroke="#FFFFFF" strokeOpacity="0.82" strokeWidth="0.9" />
       </g>
     </svg>
   );
