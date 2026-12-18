@@ -250,18 +250,25 @@ export function Modal({
 
 export function BrandLogo({ size = 24 }: { size?: number }) {
   return (
-    <svg width={size} height={size} viewBox="0 0 32 32" fill="none">
+    <svg width={size} height={size} viewBox="0 0 32 32" fill="none" role="img" aria-label="vv-local">
       <defs>
-        <linearGradient id="fwLogoGrad" x1="0" y1="0" x2="32" y2="32" gradientUnits="userSpaceOnUse">
+        <linearGradient id="vvLogoGrad" x1="0" y1="0" x2="32" y2="32" gradientUnits="userSpaceOnUse">
           <stop offset="0%" stopColor="#818CF8" />
-          <stop offset="100%" stopColor="#4F46E5" />
+          <stop offset="55%" stopColor="#4F46E5" />
+          <stop offset="100%" stopColor="#312E81" />
         </linearGradient>
       </defs>
-      <rect x="2" y="2" width="28" height="28" rx="8" fill="url(#fwLogoGrad)" />
-      <path
-        d="M9.5 11.2L22.5 9.5L19.8 14.3L12.6 15.2L11.6 18.2L18.2 17.4L16.2 21.2L10.6 22L9.5 11.2Z"
-        fill="white"
-      />
+      <rect x="2" y="2" width="28" height="28" rx="7.5" fill="url(#vvLogoGrad)" />
+      <g transform="translate(5.2 8.2) scale(0.168)">
+        <path
+          fill="#FFFFFF"
+          d="M 6.77 17.11 L 22.39 79.05 Q 23.00 82.00 26.20 82.00 L 34.30 82.00 Q 37.50 82.00 38.45 78.95 L 58.05 17.05 Q 59.00 14.00 55.80 14.00 L 46.70 14.00 Q 43.50 14.00 42.58 17.07 L 31.42 54.43 Q 30.50 57.50 29.88 54.36 L 22.62 17.14 Q 22.00 14.00 18.80 14.00 L 9.20 14.00 Q 6.00 14.00 6.77 17.11 Z"
+        />
+        <path
+          fill="#E0F2FE"
+          d="M 69.77 17.11 L 85.39 79.05 Q 86.00 82.00 89.20 82.00 L 97.30 82.00 Q 100.50 82.00 101.45 78.95 L 121.05 17.05 Q 122.00 14.00 118.80 14.00 L 109.70 14.00 Q 106.50 14.00 105.58 17.07 L 94.42 54.43 Q 93.50 57.50 92.88 54.36 L 85.62 17.14 Q 85.00 14.00 81.80 14.00 L 72.20 14.00 Q 69.00 14.00 69.77 17.11 Z"
+        />
+      </g>
     </svg>
   );
 }
