@@ -1,5 +1,7 @@
 //! Native interface enumeration. Use SDK bindings so nested Rust structs
 //! cannot insert padding into IP_ADAPTER_ADDRESSES's flat ABI.
+#[cfg(test)]
+mod windows_test;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6};
 use std::{io, mem, ptr, slice};
 use winapi::shared::ifdef::IfOperStatusUp;
@@ -48,22 +50,7 @@ unsafe fn collect_adapters(mut adapter: *const IP_ADAPTER_ADDRESSES_LH) -> Vec<I
         let name = network_index.to_string();
         network_index += 1;
         let description = wide_string(current.Description);
-        // The adapter index still advances for
-        // ignored adapters; the normal NetworkManager snapshot excludes them.
-        let lower_description = description.to_ascii_lowercase();
-        if [
-            "vmware",
-            "hyper-v",
-            "virtualbox",
-            "vmnet",
-            "parallels",
-            "qemu",
-        ]
-        .iter()
-        .any(|part| lower_description.contains(part))
-        {
-            continue;
-        }
+        // A virtual Ethernet adapter can be a guest's only network interface.
         let mac = &current.PhysicalAddress
             [..(current.PhysicalAddressLength as usize).min(current.PhysicalAddress.len())];
         let adapter_type = ice_adapter_type(current.IfType, &description, mac);
