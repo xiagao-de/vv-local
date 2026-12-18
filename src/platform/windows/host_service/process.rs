@@ -144,10 +144,6 @@ impl Agent {
     pub fn start(session: u32, pipe: &str) -> Result<Self> {
         Self::start_role(session, pipe, "input-agent")
     }
-    pub fn start_capture(session: u32, pipe: &str) -> Result<Self> {
-        Self::start_role(session, pipe, "capture-agent")
-    }
-    #[allow(dead_code)]
     pub fn start_session_agent(session: u32, pipe: &str) -> Result<Self> {
         Self::start_role(session, pipe, "session-agent")
     }
@@ -173,19 +169,9 @@ impl Agent {
             Ok(code)
         }
     }
-    /// The background host: LocalService with the service's own SID
-    /// (`as_service`), or SYSTEM.
-    pub fn start_resident(session: u32, as_service: bool) -> Result<Self> {
-        if as_service {
-            Self::start_host(session)
-        } else {
-            Self::start_role(session, "", "host-resident")
-        }
-    }
     /// Launch Session 0 `host-core` strictly as `LocalService` + Service SID
     /// confined to Session 0 (never switches `TokenSessionId` to a user session,
     /// never grants `TokenUIAccess`, never opens interactive `WinSta0\Default`).
-    #[allow(dead_code)]
     pub fn start_host_core() -> Result<Self> {
         privilege(w!("SeTcbPrivilege"))?;
         privilege(w!("SeAssignPrimaryTokenPrivilege"))?;
@@ -354,9 +340,9 @@ impl Agent {
                     (&session as *const u32).cast(),
                     4,
                 )?;
-                if role == "host-resident" || role == "session-agent" {
-                    // Only the already privileged interactive resident/session-agent draws
-                    // host overlays. GUI/files/clipboard keep their user token.
+                if role == "session-agent" {
+                    // Only the privileged interactive session-agent draws host
+                    // overlays/annotations. GUI/files/clipboard keep their user token.
                     let enabled = 1u32;
                     if let Err(error) = SetTokenInformation(
                         primary.0,
@@ -394,23 +380,8 @@ impl Agent {
             "{}",
             t().system.service_invalid_arguments
         );
-        let stop = if role == "host-resident" {
-            let name: Vec<u16> = crate::product::global_object(&format!(
-                "Resident.Stop.{}.{}",
-                std::process::id(),
-                session
-            ))
-            .encode_utf16()
-            .chain(Some(0))
-            .collect();
-            Some(Handle(unsafe {
-                CreateEventW(None, true, false, PCWSTR(name.as_ptr()))?
-            }))
-        } else {
-            None
-        };
+        let stop = None;
         let arguments = match role {
-            "host-resident" | "desktop-access" => String::new(),
             "display-agent" => format!(" --job \"{pipe}\""),
             _ => format!(" --pipe \"{pipe}\""),
         };
@@ -487,146 +458,8 @@ impl Agent {
             stop,
         })
     }
-    /// The resident as LocalService with the host SID, on the interactive
-    /// desktop (displays, overlays).
-    fn start_host(session: u32) -> Result<Self> {
-        privilege(w!("SeTcbPrivilege"))?;
-        privilege(w!("SeAssignPrimaryTokenPrivilege"))?;
-        privilege(w!("SeIncreaseQuotaPrivilege"))?;
-        let token = host_token(session)?;
-        unsafe {
-            // Overlays draw above other windows.
-            let enabled = 1u32;
-            if let Err(error) = SetTokenInformation(token.0, TokenUIAccess, (&enabled as *const u32).cast(), 4) {
-                tracing::warn!(%error, "host overlay UIAccess unavailable; fullscreen annotations may be occluded");
-            }
-        }
-        Self::admit_host(session)?;
-        let job = Handle(unsafe { CreateJobObjectW(None, None)? });
-        let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-        unsafe {
-            SetInformationJobObject(
-                job.0,
-                JobObjectExtendedLimitInformation,
-                (&limits as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
-                std::mem::size_of_val(&limits) as u32,
-            )?;
-        }
-        let exe = std::env::current_exe()?;
-        let exe = exe
-            .to_str()
-            .ok_or_else(|| anyhow::anyhow!("{}", t().system.service_invalid_path))?;
-        ensure!(!exe.contains('"'), "{}", t().system.service_invalid_arguments);
-        // The service sets the stop event; the host may only wait on it.
-        let stop = {
-            use windows::Win32::Security::Authorization::*;
-            let name: Vec<u16> = crate::product::global_object(&format!("Resident.Stop.{}.{session}", std::process::id()))
-                .encode_utf16()
-                .chain(Some(0))
-                .collect();
-            let sddl: Vec<u16> = format!("D:P(A;;GA;;;SY)(A;;0x00100000;;;{})", super::vault::host_sid()?)
-                .encode_utf16()
-                .chain(Some(0))
-                .collect();
-            let mut descriptor = PSECURITY_DESCRIPTOR::default();
-            unsafe {
-                ConvertStringSecurityDescriptorToSecurityDescriptorW(PCWSTR(sddl.as_ptr()), SDDL_REVISION_1, &mut descriptor, None)?;
-            }
-            let attributes = SECURITY_ATTRIBUTES {
-                nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
-                lpSecurityDescriptor: descriptor.0,
-                bInheritHandle: false.into(),
-            };
-            let event = unsafe { CreateEventW(Some(&attributes), true, false, PCWSTR(name.as_ptr())) };
-            unsafe {
-                let _ = windows::Win32::Foundation::LocalFree(Some(HLOCAL(descriptor.0)));
-            }
-            Handle(event?)
-        };
-        let mut command: Vec<u16> = format!("\"{exe}\" host-resident --parent {}", std::process::id())
-            .encode_utf16()
-            .chain(Some(0))
-            .collect();
-        let path: Vec<u16> = exe.encode_utf16().chain(Some(0)).collect();
-        let mut desktop: Vec<u16> = r"winsta0\default".encode_utf16().chain(Some(0)).collect();
-        let startup = STARTUPINFOW {
-            cb: std::mem::size_of::<STARTUPINFOW>() as u32,
-            lpDesktop: PWSTR(desktop.as_mut_ptr()),
-            ..Default::default()
-        };
-        let mut environment = std::ptr::null_mut();
-        unsafe {
-            windows::Win32::System::Environment::CreateEnvironmentBlock(&mut environment, Some(token.0), false)?;
-        }
-        // Its data lives beside the vault, not in LocalService's profile.
-        let data = super::vault::host_data()?;
-        let block = environment_with(
-            environment,
-            &[
-                ("FARWING_SERVICE_PID", std::process::id().to_string()),
-                ("LOCALAPPDATA", data.display().to_string()),
-            ],
-        );
-        unsafe {
-            let _ = windows::Win32::System::Environment::DestroyEnvironmentBlock(environment);
-        }
-        let mut info = PROCESS_INFORMATION::default();
-        unsafe {
-            CreateProcessAsUserW(
-                Some(token.0),
-                PCWSTR(path.as_ptr()),
-                Some(PWSTR(command.as_mut_ptr())),
-                None,
-                None,
-                false,
-                CREATE_NO_WINDOW | CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT,
-                Some(block.as_ptr().cast()),
-                None,
-                &startup,
-                &mut info,
-            )?;
-        }
-        let process = Handle(info.hProcess);
-        let thread = Handle(info.hThread);
-        if let Err(error) = unsafe { AssignProcessToJobObject(job.0, process.0) } {
-            unsafe {
-                let _ = TerminateProcess(process.0, 1);
-            }
-            return Err(error.into());
-        }
-        if unsafe { ResumeThread(thread.0) } == u32::MAX {
-            anyhow::bail!("{}", t().system.service_input_session_start_failed)
-        }
-        Ok(Self {
-            process,
-            pid: info.dwProcessId,
-            _job: job,
-            stop: Some(stop),
-        })
-    }
     pub fn alive(&self) -> bool {
         unsafe { WaitForSingleObject(self.process.0, 0) == WAIT_TIMEOUT }
-    }
-    /// Opens `session` to the background host's SID again
-    /// (`desktop-access`): a logon there resets what it was given.
-    pub fn admit_host(session: u32) -> Result<()> {
-        Self::start_role(session, "", "desktop-access")?.finish(Duration::from_secs(10))
-    }
-    /// Wait for a one-shot role to succeed.
-    fn finish(self, timeout: Duration) -> Result<()> {
-        let millis = u32::try_from(timeout.as_millis()).unwrap_or(u32::MAX);
-        ensure!(
-            unsafe { WaitForSingleObject(self.process.0, millis) } == WAIT_OBJECT_0,
-            "{}",
-            t().system.service_child_stopped
-        );
-        let mut code = 0u32;
-        unsafe {
-            GetExitCodeProcess(self.process.0, &mut code)?;
-        }
-        ensure!(code == 0, "{}: {code:#x}", t().system.service_child_failed);
-        Ok(())
     }
 }
 
@@ -645,152 +478,6 @@ mod tests {
         assert_ne!(super::image_hash(&path).unwrap(), first);
         std::fs::remove_dir_all(dir).unwrap();
     }
-}
-
-/// `desktop-access`, run as SYSTEM in the session by the service: opens the
-/// session's interactive window station and desktop, and its named-object
-/// directory, to the background host's SID (`vault::host_sid`). The service
-/// cannot: its own window station is session 0's. Only the service can put
-/// that SID in a token.
-pub(crate) fn desktop_access(parent: u32) -> Result<()> {
-    use windows::Win32::Security::Authorization::SE_WINDOW_OBJECT;
-    use windows::Win32::System::StationsAndDesktops::*;
-    ensure!(
-        super::vault::sid(std::process::id())? == "S-1-5-18",
-        "{}",
-        t().system.service_invalid_identity
-    );
-    super::install::verify_running(parent)?;
-    let host = super::vault::host_sid()?;
-    const READ_CONTROL_WRITE_DAC: u32 = 0x0002_0000 | 0x0004_0000;
-    const GENERIC_ALL: u32 = 0x1000_0000;
-    let station = unsafe { OpenWindowStationW(w!("WinSta0"), false, READ_CONTROL_WRITE_DAC)? };
-    let granted = grant(HANDLE(station.0), SE_WINDOW_OBJECT, &host, GENERIC_ALL);
-    unsafe {
-        let _ = CloseWindowStation(station);
-    }
-    granted?;
-    let desktop = unsafe { OpenDesktopW(w!("Default"), DESKTOP_CONTROL_FLAGS(0), false, READ_CONTROL_WRITE_DAC)? };
-    let granted = grant(HANDLE(desktop.0), SE_WINDOW_OBJECT, &host, GENERIC_ALL);
-    unsafe {
-        let _ = CloseDesktop(desktop);
-    }
-    granted?;
-    // Named objects (`Local\`, and `Global\` through it) resolve in the
-    // session's directory, which admits only its logon SID: query, traverse,
-    // create objects and read control, without the logon SID's inherited
-    // access to the user's own objects.
-    let directory = named_objects(session(std::process::id())?, READ_CONTROL_WRITE_DAC)?;
-    grant(directory.0, windows::Win32::Security::Authorization::SE_KERNEL_OBJECT, &host, 0x0002_000F)
-}
-
-/// Whether `session`'s named-object directory still admits the background
-/// host's SID. A host started at the logon screen lost it when the user
-/// logged on: it could no longer create `Local\` objects (the display lock),
-/// and every connection failed with access denied until a restart.
-pub(crate) fn host_admitted(session: u32) -> Result<bool> {
-    use windows::Win32::Security::Authorization::*;
-    const READ_CONTROL: u32 = 0x0002_0000;
-    let directory = named_objects(session, READ_CONTROL)?;
-    let mut descriptor = PSECURITY_DESCRIPTOR::default();
-    unsafe {
-        GetSecurityInfo(directory.0, SE_KERNEL_OBJECT, DACL_SECURITY_INFORMATION, None, None, None, None, Some(&mut descriptor)).ok()?;
-    }
-    let mut text = PWSTR::null();
-    let converted = unsafe {
-        ConvertSecurityDescriptorToStringSecurityDescriptorW(descriptor, SDDL_REVISION_1, DACL_SECURITY_INFORMATION, &mut text, None)
-    };
-    let sddl = converted.map(|()| unsafe { text.to_string() });
-    unsafe {
-        let _ = windows::Win32::Foundation::LocalFree(Some(HLOCAL(text.0.cast())));
-        let _ = windows::Win32::Foundation::LocalFree(Some(HLOCAL(descriptor.0)));
-    }
-    Ok(sddl??.contains(&format!(";;;{})", super::vault::host_sid()?)))
-}
-
-#[link(name = "ntdll", kind = "raw-dylib")]
-unsafe extern "system" {
-    fn NtOpenDirectoryObject(handle: *mut HANDLE, access: u32, attributes: *const ObjectAttributes) -> i32;
-}
-#[repr(C)]
-struct ObjectAttributes {
-    length: u32,
-    root: HANDLE,
-    name: *const UNICODE_STRING,
-    attributes: u32,
-    descriptor: *const std::ffi::c_void,
-    quality: *const std::ffi::c_void,
-}
-
-/// The named-object directory of `session`.
-fn named_objects(session: u32, access: u32) -> Result<Handle> {
-    let path: Vec<u16> = if session == 0 {
-        r"\BaseNamedObjects".to_owned()
-    } else {
-        format!(r"\Sessions\{session}\BaseNamedObjects")
-    }
-    .encode_utf16()
-    .collect();
-    let name = UNICODE_STRING {
-        Length: (path.len() * 2) as u16,
-        MaximumLength: (path.len() * 2) as u16,
-        Buffer: PWSTR(path.as_ptr().cast_mut()),
-    };
-    let attributes = ObjectAttributes {
-        length: size_of::<ObjectAttributes>() as u32,
-        root: HANDLE::default(),
-        name: &name,
-        attributes: 0x40, // OBJ_CASE_INSENSITIVE
-        descriptor: std::ptr::null(),
-        quality: std::ptr::null(),
-    };
-    let mut handle = HANDLE::default();
-    let status = unsafe { NtOpenDirectoryObject(&mut handle, access, &attributes) };
-    ensure!(status >= 0, "{}: {status:#x}", t().system.service_invalid_identity);
-    Ok(Handle(handle))
-}
-
-/// Add an access-allowed entry for `sid` to the object's access list.
-fn grant(
-    handle: HANDLE,
-    kind: windows::Win32::Security::Authorization::SE_OBJECT_TYPE,
-    sid: &str,
-    mask: u32,
-) -> Result<()> {
-    use windows::Win32::Security::Authorization::*;
-    let wide: Vec<u16> = sid.encode_utf16().chain(Some(0)).collect();
-    let mut sid = PSID::default();
-    unsafe { ConvertStringSidToSidW(PCWSTR(wide.as_ptr()), &mut sid)? };
-    let mut dacl = std::ptr::null_mut();
-    let mut descriptor = PSECURITY_DESCRIPTOR::default();
-    let result = (|| -> Result<()> {
-        unsafe {
-            GetSecurityInfo(handle, kind, DACL_SECURITY_INFORMATION, None, None, Some(&mut dacl), None, Some(&mut descriptor)).ok()?;
-        }
-        let entry = EXPLICIT_ACCESS_W {
-            grfAccessPermissions: mask,
-            grfAccessMode: GRANT_ACCESS,
-            grfInheritance: NO_INHERITANCE,
-            Trustee: TRUSTEE_W {
-                TrusteeForm: TRUSTEE_IS_SID,
-                TrusteeType: TRUSTEE_IS_UNKNOWN,
-                ptstrName: PWSTR(sid.0.cast()),
-                ..Default::default()
-            },
-        };
-        let mut updated = std::ptr::null_mut();
-        unsafe { SetEntriesInAclW(Some(&[entry]), Some(dacl), &mut updated).ok()? };
-        let applied = unsafe { SetSecurityInfo(handle, kind, DACL_SECURITY_INFORMATION, None, None, Some(updated), None) }.ok();
-        unsafe {
-            let _ = windows::Win32::Foundation::LocalFree(Some(HLOCAL(updated.cast())));
-        }
-        Ok(applied?)
-    })();
-    unsafe {
-        let _ = windows::Win32::Foundation::LocalFree(Some(HLOCAL(descriptor.0)));
-        let _ = windows::Win32::Foundation::LocalFree(Some(HLOCAL(sid.0)));
-    }
-    result
 }
 
 #[link(name = "advapi32", kind = "raw-dylib")]

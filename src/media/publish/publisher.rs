@@ -50,6 +50,14 @@ pub(crate) trait VideoPublisher: Send + Sync {
         size: (u32, u32),
         joining: Joining,
     ) -> Box<dyn VideoSubscription>;
+
+    /// Whether the underlying capture/encode backend is mid-session-transition
+    /// (e.g., Session 0 `host-core` hot-swapping `session-agent`), during which
+    /// peer tracks should freeze GoogCC (`transport.pause()`) while keeping
+    /// their stream subscriptions alive for instant IDR recovery.
+    fn is_transitioning(&self) -> bool {
+        false
+    }
 }
 
 /// Default process-local video publisher backed by an [`encode_group::Registry`].

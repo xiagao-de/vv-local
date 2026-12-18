@@ -40,6 +40,31 @@ impl Cache {
         ensure!(active(), "{}", t().features.host_media_cancelled);
         let adapters = tokio::task::spawn_blocking(encoding_adapters).await??;
         ensure!(active(), "{}", t().features.host_media_cancelled);
+        if let Some(ipc) = crate::features::host::session0::ipc_video::active() {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            let codecs = loop {
+                let codecs = ipc.capabilities();
+                if !codecs.is_empty() {
+                    break codecs;
+                }
+                ensure!(active(), "{}", t().features.host_media_cancelled);
+                if std::time::Instant::now() >= deadline {
+                    anyhow::bail!("session-agent encoder capabilities unavailable");
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            };
+            tracing::info!(
+                capabilities = codecs.len(),
+                "host media capabilities loaded from session-agent"
+            );
+            let capabilities = Arc::new(Capabilities {
+                screen,
+                codecs,
+                adapters,
+            });
+            *cached = Some(capabilities.clone());
+            return Ok(capabilities);
+        }
         if let Some(capabilities) = cached.as_ref()
             && same_probe_source(&capabilities.screen, &screen)
             && capabilities.adapters == adapters

@@ -9,10 +9,41 @@ pub(super) fn show(
     screen_id: i32,
     viewport: egui::Rect,
 ) -> bool {
-    let topology = handle.snapshot().topology;
+    let snap = handle.snapshot();
+    let topology = snap.topology;
     let mode = handle.pending_display_resolution(screen_id);
     let topology_visible = topology.blocks(screen_id);
     if !topology_visible && mode.is_none() {
+        if snap.session_transitioning {
+            egui::Area::new(egui::Id::new(("session-transition-pill", screen_id)))
+                .order(egui::Order::Foreground)
+                .interactable(false)
+                .constrain_to(viewport)
+                .pivot(egui::Align2::CENTER_TOP)
+                .fixed_pos(viewport.center_top() + egui::vec2(0.0, 14.0))
+                .show(ctx, |ui| {
+                    egui::Frame::NONE
+                        .fill(egui::Color32::from_rgba_unmultiplied(18, 22, 32, 224))
+                        .corner_radius(egui::CornerRadius::same(16))
+                        .stroke(egui::Stroke::new(
+                            1.0,
+                            egui::Color32::from_rgba_unmultiplied(120, 160, 255, 110),
+                        ))
+                        .inner_margin(egui::Margin::symmetric(16, 8))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 8.0;
+                                ui.add(egui::Spinner::new().size(14.0).color(theme::ACCENT));
+                                ui.label(
+                                    egui::RichText::new(t().viewer.session_transitioning)
+                                        .size(13.0)
+                                        .color(theme::TEXT),
+                                );
+                            });
+                        });
+                });
+            ctx.request_repaint_after(std::time::Duration::from_millis(33));
+        }
         return false;
     }
     egui::Area::new(egui::Id::new(("display-transition", screen_id)))

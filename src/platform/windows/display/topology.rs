@@ -981,6 +981,9 @@ fn hdr_supported(adapter: LUID, id: u32) -> bool {
 /// `false` when it isn't one, or Windows can't show HDR on it.
 #[cfg(feature = "host")]
 pub(crate) fn set_virtual_hdr(identity: &str, enable: bool) -> Result<bool> {
+    if let Some(ipc) = crate::features::host::session0::ipc_video::active() {
+        return ipc.set_virtual_hdr(identity, enable, std::time::Duration::from_secs(5));
+    }
     let Some(target) = Topology::query(false)?
         .metadata()?
         .into_iter()

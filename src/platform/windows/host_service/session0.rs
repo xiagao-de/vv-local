@@ -1,12 +1,10 @@
 //! Windows Session 0 dual-process runtime base:
-//! - Opt-in gate (`%ProgramData%\Farwing\host\session0-core`)
 //! - Lock-free `WTSSESSION_CHANGE` event bridge from SCM into service supervisors
 //! - Anonymous shared-memory ring buffer + auto-reset wake Event (`DuplicateHandle`-only)
 //! - Strict SDDL (`SYSTEM` + Service SID) control pipe helpers
 //! - Session 0 `host-core` (`LocalService` + Service SID) entry point
 
 use super::{
-    install,
     pipe::{Handle, Pipe},
     process, vault,
 };
@@ -35,15 +33,6 @@ use windows::{
     },
     core::PCWSTR,
 };
-
-/// Whether the experimental Session 0 dual-process architecture is enabled on this host.
-/// Default is `false` until Phase 5 cutover so existing behavior stays 100% intact.
-#[allow(dead_code)]
-pub(crate) fn enabled() -> bool {
-    vault::root()
-        .map(|root| root.join("session0-core").is_file())
-        .unwrap_or(false)
-}
 
 // ---------------------------------------------------------------------------
 // SCM `SERVICE_CONTROL_SESSIONCHANGE` (`WTSSESSION_CHANGE`) event bridge
@@ -507,53 +496,11 @@ pub(crate) fn recv_service_to_core(
 }
 
 // ---------------------------------------------------------------------------
-// Session 0 `host-core` role entry point (Phase 1 security scaffold)
+// Session 0 `host-core` role entry point
 // ---------------------------------------------------------------------------
 
 /// Entry point for `Farwing host-core --parent <service_pid>`.
-/// Enforces the Session 0 dual-process security boundary:
-/// - Must run in Session 0 (`ProcessIdToSessionId == 0`)
-/// - Must run as `LocalService` (`S-1-5-19`) with the service's own SID (`vault::is_host_identity`)
-/// - Parent must be the running `FarwingHostService`
 #[cfg(feature = "desktop")]
 pub(crate) fn run_host_core(parent: u32) -> Result<()> {
-    ensure!(
-        vault::is_host_identity()?,
-        "host-core must run under the service host identity"
-    );
-    ensure!(
-        vault::sid(std::process::id())? == "S-1-5-19",
-        "host-core refuses to run with elevated SYSTEM privileges; LocalService is required"
-    );
-    ensure!(
-        process::session(std::process::id())? == 0,
-        "host-core must stay confined to Session 0"
-    );
-    install::verify_running(parent)?;
-
-    let stop_name: Vec<u16> = crate::product::global_object(&format!("HostCore.Stop.{parent}"))
-        .encode_utf16()
-        .chain(Some(0))
-        .collect();
-    let stop_event = Handle(unsafe {
-        OpenEventW(
-            SYNCHRONIZATION_SYNCHRONIZE,
-            false,
-            PCWSTR(stop_name.as_ptr()),
-        )?
-    });
-    tracing::info!(
-        pid = std::process::id(),
-        parent,
-        session = 0,
-        "session0 host-core security scaffold started (LocalService + Service SID)"
-    );
-    loop {
-        let wait = unsafe { WaitForSingleObject(stop_event.0, 500) };
-        if wait != WAIT_TIMEOUT {
-            break;
-        }
-    }
-    tracing::info!("session0 host-core stopped");
-    Ok(())
+    super::resident::run_host_core(parent)
 }

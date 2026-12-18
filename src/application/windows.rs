@@ -32,9 +32,6 @@ pub fn host_service() -> anyhow::Result<()> {
 pub fn configure_wol(interface: String, mac: String) -> anyhow::Result<()> {
     crate::platform::windows::wol::setup::configure_elevated(interface, mac)
 }
-pub fn host_resident(parent: u32) -> anyhow::Result<()> {
-    crate::platform::windows::host_service::resident::run(parent)
-}
 pub fn host_core(parent: u32) -> anyhow::Result<()> {
     crate::platform::windows::host_service::session0::run_host_core(parent)
 }
@@ -58,9 +55,6 @@ pub fn component_error_code(error: &anyhow::Error) -> Option<i32> {
 }
 pub fn input_agent(pipe: &str, parent: u32) -> anyhow::Result<()> {
     crate::features::host::input::broker::agent(pipe, parent)
-}
-pub fn capture_agent(pipe: &str, parent: u32) -> anyhow::Result<()> {
-    crate::platform::windows::capture_service::agent(pipe, parent)
 }
 pub fn session_agent(pipe: &str, parent: u32) -> anyhow::Result<()> {
     crate::platform::windows::session_agent::agent::run(pipe, parent)
@@ -91,8 +85,4 @@ pub fn component_operation(
 }
 pub fn purge_machine_data() -> anyhow::Result<()> {
     crate::platform::windows::components::application::purge_machine_data()
-}
-
-pub fn desktop_access(parent: u32) -> anyhow::Result<()> {
-    crate::platform::windows::host_service::process::desktop_access(parent)
 }

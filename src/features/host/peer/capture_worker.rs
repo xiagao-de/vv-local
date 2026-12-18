@@ -245,8 +245,10 @@ pub(super) fn capture_loop(
         let budget_size =
             crate::media::geometry::fit_size(source_size.0, source_size.1, wanted.maximum);
         // Automatic quality judges the link only while frames flow.
+        let transitioning = video_publisher.is_transitioning();
         let flowing = wanted.sending
             && wanted.capturing
+            && !transitioning
             && connected.load(Ordering::Acquire)
             && membership
                 .as_deref()
@@ -409,7 +411,7 @@ pub(super) fn capture_loop(
         }
         transport.fps(wanted.fps);
         transport.smooth(wanted.cinema);
-        if wanted.sending {
+        if wanted.sending && !transitioning {
             transport.configure(bounds);
         } else {
             transport.pause();

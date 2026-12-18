@@ -54,34 +54,6 @@ pub(super) fn active_user_identity(session: u32) -> Option<(String, u64)> {
         .ok()
         .map(|(sid, logon_id, _)| (sid, logon_id))
 }
-pub(crate) struct Observer(Handle);
-unsafe impl Send for Observer {}
-impl Observer {
-    pub fn alive(&self) -> bool {
-        (unsafe { windows::Win32::System::Threading::WaitForSingleObject(self.0.0, 0) })
-            == windows::Win32::Foundation::WAIT_TIMEOUT
-    }
-}
-pub(crate) fn observe() -> Result<Option<Observer>> {
-    use windows::Win32::{Foundation::*, System::Threading::*};
-    let current = LAST_PROCESS.lock().unwrap_or_else(|e| e.into_inner());
-    let Some(current) = current.as_ref() else {
-        return Ok(None);
-    };
-    let mut handle = HANDLE::default();
-    unsafe {
-        DuplicateHandle(
-            GetCurrentProcess(),
-            current.process.0,
-            GetCurrentProcess(),
-            &mut handle,
-            0,
-            false,
-            DUPLICATE_SAME_ACCESS,
-        )?;
-    }
-    Ok(Some(Observer(Handle(handle))))
-}
 struct Job;
 impl Job {
     fn new() -> Self {

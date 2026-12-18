@@ -818,6 +818,31 @@ mod tests {
     }
 
     #[test]
+    fn repeated_session_transition_pauses_preserve_high_bitrate_estimate() {
+        let mut c = Controller::new(video(7_500_000), 300_000);
+        c.network(true);
+        c.configure(video(7_500_000), true);
+        let initial = c.target;
+        assert!(initial >= 7_500_000, "expected >= 7.5 Mbps, got {initial}");
+        c.feedback_count = 1;
+        let mut t = Timestamp::from_seconds(20);
+        for _ in 0..5 {
+            c.record_estimate_sample(t);
+            t += TimeDelta::from_seconds(1);
+        }
+        for _ in 0..5 {
+            c.pause_video();
+            // Paused samples must not be recorded and target stays intact.
+            c.record_estimate_sample(t);
+            t += TimeDelta::from_seconds(1);
+            assert_eq!(c.target, initial);
+            c.configure(video(7_500_000), true);
+            assert_eq!(c.target, initial);
+        }
+        assert_eq!(c.stable_estimate(), initial);
+    }
+
+    #[test]
     fn stable_estimate_resists_teardown_dip_and_clears_on_route_change() {
         let mut c = Controller::new(video(3_000_000), 300_000);
         c.network(true);

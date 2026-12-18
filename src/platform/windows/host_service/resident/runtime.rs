@@ -1,10 +1,19 @@
 //! Supervisor and background account loop of the installed Windows service.
 use super::{CONTROL, IDLE_WAIT, OWNER, Reply, Request, SERVICE, WATCH};
+use crate::features::host::session0::{
+    ipc_audio::IpcAudioSource,
+    ipc_video::IpcVideoPublisher,
+    protocol::ServiceToCore,
+    supervisor::{SessionSupervisor, SupervisorAction},
+};
 use crate::i18n::t;
-use crate::platform::windows::host_service::{
-    activity, install,
-    pipe::{self, Pipe},
-    process, requests, user_backend, vault,
+use crate::platform::windows::{
+    host_service::{
+        activity, install,
+        pipe::{self, Pipe},
+        process, requests, session0, user_backend, vault,
+    },
+    session_agent::{self, SpawnedSessionAgent, client::SessionAgentClient},
 };
 use crate::{
     account::auth::CredentialStores,
@@ -66,7 +75,11 @@ pub(crate) fn supervise(running: impl Fn() -> bool + Sync) -> Result<()> {
     let child_pid = AtomicU32::new(0);
     let stopped = AtomicBool::new(false);
     let alive = || running() && !stopped.load(Ordering::Acquire);
-    let pid_file = install::directory()?.join("resident.pid");
+    let install_dir = install::directory()?;
+    let pid_file = install_dir.join("resident.pid");
+    let agent_pid_file = install_dir.join("session-agent.pid");
+    let _ = std::fs::remove_file(&pid_file);
+    let _ = std::fs::remove_file(&agent_pid_file);
     std::thread::scope(|scope| -> Result<()> {
         let server = scope.spawn(|| {
             let result = serve_control(&alive, &paused, &child_pid);
@@ -78,95 +91,272 @@ pub(crate) fn supervise(running: impl Fn() -> bool + Sync) -> Result<()> {
                 tracing::warn!(%error, "resident request service stopped");
             }
         });
-        let mut child: Option<(u32, process::Agent, std::time::Instant)> = None;
-        let mut next_start = std::time::Instant::now();
-        // A logon in the host's session takes back what `desktop-access`
-        // gave it (`process::host_admitted`): checked while it runs.
-        let mut next_admission = std::time::Instant::now();
-        let mut admission_error = String::new();
-        // The background host runs as LocalService with the service's own
-        // SID; SYSTEM only when an administrator asks for it or that fails
-        // to start or keep running.
-        let mut as_service = !install::directory()?.join("resident-system").exists();
-        let mut failures = 0;
-        let failed = |failures: &mut u32, as_service: &mut bool| {
-            *failures += 1;
-            if *as_service && *failures >= 3 {
-                tracing::warn!("background host falls back to SYSTEM");
-                *as_service = false;
-            }
-        };
+
+        struct CoreProcess {
+            agent: process::Agent,
+            listener: Option<Pipe>,
+            pipe: Option<Pipe>,
+        }
+
+        let mut core: Option<CoreProcess> = None;
+        let mut active_agent: Option<SpawnedSessionAgent> = None;
+        let mut session_sup = SessionSupervisor::new(std::time::Instant::now());
+        let mut next_core_start = std::time::Instant::now();
+
         let result = (|| -> Result<()> {
             while alive() {
-                let session = process::active_session();
-                let enabled = session != u32::MAX;
-                if child
-                    .as_ref()
-                    .is_some_and(|(id, agent, _)| !enabled || *id != session || !agent.alive())
-                {
-                    if let Some((id, agent, started)) = child.take() {
-                        if started.elapsed() >= Duration::from_secs(30) {
-                            failures = 0;
-                        } else if enabled && id == session && !agent.alive() {
-                            failed(&mut failures, &mut as_service);
-                        }
-                        agent.stop_gracefully();
+                // 1. Keep the single persistent Session 0 `host-core` (`LocalService` + Service SID) alive.
+                if core.as_ref().is_some_and(|c| !c.agent.alive()) {
+                    tracing::warn!("session0 host-core exited unexpectedly; scheduling restart");
+                    if let Some(old_agent) = active_agent.take() {
+                        drop(old_agent);
+                    }
+                    let _ = std::fs::remove_file(&agent_pid_file);
+                    let _ = session_sup.reset_for_core_restart(std::time::Instant::now());
+                    if let Some(old_core) = core.take() {
+                        old_core.agent.stop_gracefully();
                     }
                     child_pid.store(0, Ordering::Release);
                     let _ = std::fs::remove_file(&pid_file);
-                    next_start = std::time::Instant::now() + Duration::from_secs(1);
+                    next_core_start = std::time::Instant::now() + Duration::from_secs(1);
                 }
-                if enabled && child.is_none() && std::time::Instant::now() >= next_start {
-                    // A previous resident's default audio devices go back to the user.
-                    if let Err(error) = crate::platform::windows::virtual_audio::Defaults::recover_defaults() {
+
+                if core.is_none() && std::time::Instant::now() >= next_core_start {
+                    if let Err(error) =
+                        crate::platform::windows::virtual_audio::Defaults::recover_defaults()
+                    {
                         tracing::debug!(%error, "previous virtual microphone defaults not yet restored");
                     }
-                    match process::Agent::start_resident(session, as_service) {
-                        Ok(agent) => {
-                            tracing::info!(pid = agent.pid, as_service, "background host started");
+                    match session0::create_privileged_pipe(&session0::SUPERVISOR_PIPE)
+                        .and_then(|listener| Ok((listener, process::Agent::start_host_core()?)))
+                    {
+                        Ok((listener, agent)) => {
+                            tracing::info!(
+                                pid = agent.pid,
+                                session = 0,
+                                "session0 host-core started (LocalService + Service SID)"
+                            );
                             std::fs::write(&pid_file, agent.pid.to_string())?;
                             child_pid.store(agent.pid, Ordering::Release);
-                            child = Some((session, agent, std::time::Instant::now()));
-                            next_admission = std::time::Instant::now() + Duration::from_secs(2);
+                            core = Some(CoreProcess {
+                                agent,
+                                listener: Some(listener),
+                                pipe: None,
+                            });
                         }
                         Err(error) => {
-                            tracing::warn!(error = %format!("{error:#}"), as_service, "unattended session could not start");
-                            failed(&mut failures, &mut as_service);
-                            next_start = std::time::Instant::now() + Duration::from_secs(3);
+                            tracing::warn!(
+                                error = %format!("{error:#}"),
+                                "session0 host-core could not start"
+                            );
+                            next_core_start = std::time::Instant::now() + Duration::from_secs(3);
                         }
                     }
                 }
-                if as_service
-                    && let Some((id, ..)) = &child
-                    && std::time::Instant::now() >= next_admission
+
+                // 2. Accept `host-core` on the strict-SDDL supervisor pipe before spawning any session-agent.
+                if let Some(c) = core.as_mut()
+                    && c.pipe.is_none()
+                    && let Some(listener) = c.listener.take()
                 {
-                    let admitted = process::host_admitted(*id).and_then(|admitted| {
-                        if !admitted {
-                            process::Agent::admit_host(*id)?;
-                            tracing::info!(session = *id, "background host admitted to the session again after a logon");
-                        }
-                        Ok(())
+                    let wait_start = std::time::Instant::now();
+                    let accept_ok = listener.accept(|| {
+                        alive()
+                            && c.agent.alive()
+                            && wait_start.elapsed() < Duration::from_millis(100)
                     });
-                    next_admission = std::time::Instant::now() + Duration::from_secs(2);
-                    match admitted {
-                        Ok(()) => admission_error.clear(),
-                        Err(error) => {
-                            let error = format!("{error:#}");
-                            if error != admission_error {
-                                tracing::warn!(%error, "background host could not be admitted to the session");
-                                admission_error = error;
+                    match accept_ok {
+                        Ok(()) => match session0::verify_peer(&listener, true, Some(c.agent.pid)) {
+                            Ok(pid) => {
+                                tracing::info!(pid, "session0 host-core connected to supervisor pipe");
+                                c.pipe = Some(listener);
                             }
-                            next_admission = std::time::Instant::now() + Duration::from_secs(30);
+                            Err(error) => {
+                                tracing::warn!(
+                                    error = %format!("{error:#}"),
+                                    "rejected unauthorized supervisor pipe peer"
+                                );
+                                c.listener =
+                                    session0::create_privileged_pipe(&session0::SUPERVISOR_PIPE)
+                                        .ok();
+                            }
+                        },
+                        Err(_) => {
+                            c.listener = Some(listener);
                         }
                     }
                 }
-                let _ = super::super::session0::wait_session_change(Duration::from_millis(100));
+
+                // 3. Drive interactive-session `session-agent` hot-swaps via WTSSESSION_CHANGE.
+                let events = session0::drain_session_events();
+                let latest_reason = events.last().map(|ev| ev.reason);
+                if let Some(c) = core.as_mut()
+                    && c.pipe.is_some()
+                {
+                    let now = std::time::Instant::now();
+                    let active_session = process::active_session();
+                    let agent_alive = active_agent.as_ref().is_some_and(|a| a.agent.alive());
+                    let actions =
+                        session_sup.poll(now, active_session, agent_alive, latest_reason);
+                    let mut pipe_broken = false;
+
+                    for action in actions {
+                        if pipe_broken {
+                            break;
+                        }
+                        match action {
+                            SupervisorAction::SendTransition {
+                                from_session,
+                                to_session,
+                                generation,
+                                reason,
+                            } => {
+                                tracing::info!(
+                                    from_session,
+                                    to_session,
+                                    generation,
+                                    ?reason,
+                                    "supervising zero-disconnect Windows session transition"
+                                );
+                                let msg = ServiceToCore::SessionTransition {
+                                    from_session,
+                                    to_session,
+                                    generation,
+                                    reason,
+                                };
+                                if let Some(pipe) = c.pipe.as_ref()
+                                    && let Err(error) =
+                                        session0::send_service_to_core(pipe, &msg, &alive)
+                                {
+                                    tracing::warn!(%error, "failed to send SessionTransition to host-core");
+                                    pipe_broken = true;
+                                }
+                            }
+                            SupervisorAction::StopAgent {
+                                session_id,
+                                generation,
+                                reason,
+                            } => {
+                                if let Some(old_agent) = active_agent.take() {
+                                    drop(old_agent);
+                                }
+                                let _ = std::fs::remove_file(&agent_pid_file);
+                                let msg = ServiceToCore::AgentDetached {
+                                    session_id,
+                                    generation,
+                                    reason,
+                                };
+                                if let Some(pipe) = c.pipe.as_ref()
+                                    && let Err(error) =
+                                        session0::send_service_to_core(pipe, &msg, &alive)
+                                {
+                                    tracing::warn!(%error, "failed to send AgentDetached to host-core");
+                                    pipe_broken = true;
+                                }
+                            }
+                            SupervisorAction::SpawnAgent {
+                                session_id,
+                                generation,
+                            } => {
+                                match session_agent::spawn_for_session(
+                                    session_id,
+                                    generation,
+                                    c.agent.pid,
+                                    &alive,
+                                ) {
+                                    Ok(spawned) => {
+                                        let _ = std::fs::write(
+                                            &agent_pid_file,
+                                            spawned.agent.pid.to_string(),
+                                        );
+                                        let send_res = c.pipe.as_ref().map_or_else(
+                                            || Err(anyhow::anyhow!("supervisor pipe unavailable")),
+                                            |pipe| {
+                                                session0::send_service_to_core(
+                                                    pipe,
+                                                    &spawned.attached,
+                                                    &alive,
+                                                )
+                                            },
+                                        );
+                                        match send_res {
+                                            Ok(()) => {
+                                                tracing::info!(
+                                                    session_id,
+                                                    generation,
+                                                    pid = spawned.agent.pid,
+                                                    "session-agent spawned and attached to Session 0 host-core"
+                                                );
+                                                active_agent = Some(spawned);
+                                                session_sup.mark_spawned(
+                                                    session_id,
+                                                    generation,
+                                                    std::time::Instant::now(),
+                                                );
+                                            }
+                                            Err(error) => {
+                                                tracing::warn!(
+                                                    %error,
+                                                    session_id,
+                                                    generation,
+                                                    "failed to deliver AgentAttached; revoking duplicated handles"
+                                                );
+                                                if let ServiceToCore::AgentAttached {
+                                                    shm_handle,
+                                                    frame_event_handle,
+                                                    ..
+                                                } = spawned.attached
+                                                {
+                                                    session0::SharedRingShm::revoke_duplicated(
+                                                        c.agent.pid,
+                                                        shm_handle,
+                                                        frame_event_handle,
+                                                    );
+                                                }
+                                                drop(spawned);
+                                                let _ = std::fs::remove_file(&agent_pid_file);
+                                                session_sup
+                                                    .mark_spawn_failed(std::time::Instant::now());
+                                                pipe_broken = true;
+                                            }
+                                        }
+                                    }
+                                    Err(error) => {
+                                        tracing::warn!(
+                                            error = %format!("{error:#}"),
+                                            session_id,
+                                            generation,
+                                            "failed to spawn session-agent; will retry"
+                                        );
+                                        session_sup.mark_spawn_failed(std::time::Instant::now());
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if pipe_broken {
+                        c.pipe = None;
+                        if let Some(old_agent) = active_agent.take() {
+                            drop(old_agent);
+                        }
+                        let _ = std::fs::remove_file(&agent_pid_file);
+                        let _ = session_sup.reset_for_core_restart(std::time::Instant::now());
+                        c.listener =
+                            session0::create_privileged_pipe(&session0::SUPERVISOR_PIPE).ok();
+                    }
+                }
+
+                let _ = session0::wait_session_change(Duration::from_millis(100));
             }
             Ok(())
         })();
+
         stopped.store(true, Ordering::Release);
-        if let Some((_, agent, _)) = child {
-            agent.stop_gracefully();
+        drop(active_agent);
+        let _ = std::fs::remove_file(&agent_pid_file);
+        if let Some(c) = core {
+            c.agent.stop_gracefully();
         }
         child_pid.store(0, Ordering::Release);
         let _ = std::fs::remove_file(&pid_file);
@@ -427,26 +617,28 @@ fn boot_pause(value: Option<bool>) -> Result<bool> {
     }
     result
 }
-pub(crate) fn run(parent: u32) -> Result<()> {
-    ensure!(vault::is_host_identity()?, "无人值守进程只能由系统服务启动");
+/// Persistent Session 0 `host-core` runtime (`LocalService` + Service SID).
+///
+/// Hosts `DeviceRuntime`, `HostClient`, `ActivePresence`, direct listeners, all
+/// WebRTC `Peer`s, and `Resident.Session.v1` permanently inside Session 0 while
+/// hot-attaching active-session `session-agent` instances delivered by
+/// `FarwingHostService` over [`session0::SUPERVISOR_PIPE`].
+pub(crate) fn run_host_core(parent: u32) -> Result<()> {
+    ensure!(
+        vault::is_host_identity()?,
+        "host-core must run under the service host identity"
+    );
+    ensure!(
+        vault::sid(std::process::id())? == "S-1-5-19",
+        "host-core refuses to run with elevated SYSTEM privileges; LocalService is required"
+    );
+    ensure!(
+        process::session(std::process::id())? == 0,
+        "host-core must stay confined to Session 0"
+    );
     install::verify_running(parent)?;
-    // As LocalService the service process cannot be opened; its job ends this
-    // process with it.
-    let system = vault::sid(std::process::id())? == "S-1-5-18";
-    let parent_handle = if system {
-        process::verify_image(parent)?;
-        Some(pipe::Handle(unsafe {
-            windows::Win32::System::Threading::OpenProcess(
-                windows::Win32::System::Threading::PROCESS_SYNCHRONIZE,
-                false,
-                parent,
-            )?
-        }))
-    } else {
-        None
-    };
-    let session = process::session(std::process::id())?;
-    let event: Vec<u16> = crate::product::global_object(&format!("Resident.Stop.{parent}.{session}"))
+
+    let stop_name: Vec<u16> = crate::product::global_object(&format!("HostCore.Stop.{parent}"))
         .encode_utf16()
         .chain(Some(0))
         .collect();
@@ -454,30 +646,65 @@ pub(crate) fn run(parent: u32) -> Result<()> {
         windows::Win32::System::Threading::OpenEventW(
             windows::Win32::System::Threading::SYNCHRONIZATION_SYNCHRONIZE,
             false,
-            windows::core::PCWSTR(event.as_ptr()),
+            windows::core::PCWSTR(stop_name.as_ptr()),
         )?
     });
-    // Handles stay owned until all scoped threads have joined. Only wait operations are shared.
+    // Handle stays owned until all scoped threads have joined. Only wait operations are shared.
     let stop_raw = stop_event.0.0 as usize;
-    let parent_raw = parent_handle.as_ref().map(|handle| handle.0.0 as usize);
     let signalled = |raw: usize| unsafe {
-        windows::Win32::System::Threading::WaitForSingleObject(windows::Win32::Foundation::HANDLE(raw as *mut _), 0)
-            != windows::Win32::Foundation::WAIT_TIMEOUT
+        windows::Win32::System::Threading::WaitForSingleObject(
+            windows::Win32::Foundation::HANDLE(raw as *mut _),
+            0,
+        ) != windows::Win32::Foundation::WAIT_TIMEOUT
     };
-    let running = || !signalled(stop_raw) && process::active_session() == session && !parent_raw.is_some_and(signalled);
+    let running = || !signalled(stop_raw);
+
     SERVICE.store(parent, Ordering::Release);
     OWNER.store(true, Ordering::Release);
-    tracing::info!(identity = %vault::sid(std::process::id())?, "background host identity");
-    // Displays left behind are put back when Windows lets this session
-    // change them (not on a lock or sign-in screen): the host still starts,
-    // and looks again every 10 seconds.
+    tracing::info!(
+        pid = std::process::id(),
+        parent,
+        session = 0,
+        identity = %vault::sid(std::process::id())?,
+        "session0 host-core runtime started (LocalService + Service SID)"
+    );
+
+    // Install Session 0 IPC video publisher & audio source before any peer tracks start.
+    let ipc_video = std::sync::Arc::new(IpcVideoPublisher::new());
+    let ipc_audio = std::sync::Arc::new(IpcAudioSource::new());
+    let _ = crate::media::publish::publisher::install_active(std::sync::Arc::new(
+        ipc_video.clone(),
+    ));
+    let _ = crate::features::host::session0::ipc_video::install_active(ipc_video.clone());
+    let _ = crate::features::host::audio_source::install_active(std::sync::Arc::new(
+        ipc_audio.clone(),
+    ));
+    let agent_client = std::sync::Arc::new(SessionAgentClient::new(
+        ipc_video.clone(),
+        ipc_audio.clone(),
+    ));
+
     let mut recovery_failing = recover_displays(false);
     let mut recovery_at = std::time::Instant::now() + Duration::from_secs(10);
     let runtime = tokio::runtime::Runtime::new()?;
     let (tx, rx) = tokio::sync::mpsc::channel(8);
     let stop = tokio_util::sync::CancellationToken::new();
     let alive = || running() && !stop.is_cancelled();
+
     std::thread::scope(|scope| -> Result<()> {
+        let supervisor_video = ipc_video.clone();
+        let supervisor_client = agent_client.clone();
+        let supervisor_stop = stop.clone();
+        let supervisor_io = scope.spawn(move || {
+            run_supervisor_client(
+                parent,
+                &alive,
+                &supervisor_video,
+                &supervisor_client,
+                &supervisor_stop,
+            );
+        });
+
         let displays = scope.spawn(move || {
             let mut owner = crate::features::host::displays::fallback::Maintainer::default();
             let mut last = String::new();
@@ -498,6 +725,7 @@ pub(crate) fn run(parent: u32) -> Result<()> {
                 std::thread::sleep(Duration::from_secs(1));
             }
         });
+
         let io = scope.spawn(|| {
             let result = std::thread::scope(|workers_scope| -> Result<()> {
                 let _cancel = stop.clone().drop_guard();
@@ -531,8 +759,6 @@ pub(crate) fn run(parent: u32) -> Result<()> {
                                 if tx.blocking_send((request, reply)).is_err() {
                                     break;
                                 }
-                                // Pausing drops registrations in flight; the
-                                // service still waits on this pipe for an answer.
                                 let reply = result.blocking_recv().unwrap_or_else(|_| {
                                     Reply::Error(
                                         t().system.service_resident_request_cancelled.into(),
@@ -552,20 +778,141 @@ pub(crate) fn run(parent: u32) -> Result<()> {
             stop.cancel();
             result
         });
-        let result = runtime.block_on(run_account(rx, session, &alive));
+
+        let result = runtime.block_on(run_account(rx, &alive));
         stop.cancel();
+        agent_client.detach();
+        let _ = supervisor_io.join();
         displays
             .join()
             .map_err(|_| anyhow::anyhow!("显示维护线程异常"))?;
         result.and(io.join().map_err(|_| anyhow::anyhow!("后台命令线程异常"))?)
     })
 }
+
+fn run_supervisor_client(
+    parent: u32,
+    alive: &impl Fn() -> bool,
+    ipc_video: &IpcVideoPublisher,
+    agent_client: &SessionAgentClient,
+    stop: &tokio_util::sync::CancellationToken,
+) {
+    while alive() {
+        let pipe = match connect_supervisor_pipe(parent, alive) {
+            Ok(Some(pipe)) => pipe,
+            Ok(None) => return,
+            Err(error) => {
+                tracing::warn!(%error, "session0 supervisor pipe connection failed; retrying");
+                std::thread::sleep(Duration::from_millis(200));
+                continue;
+            }
+        };
+        tracing::info!(parent, "session0 host-core connected to FarwingHostService supervisor");
+        while alive() {
+            match pipe.available_within(IDLE_WAIT) {
+                Ok(false) => continue,
+                Ok(true) => {}
+                Err(error) => {
+                    tracing::warn!(%error, "session0 supervisor pipe closed");
+                    break;
+                }
+            }
+            let msg = match session0::recv_service_to_core(&pipe, Duration::from_secs(5), alive) {
+                Ok(msg) => msg,
+                Err(error) => {
+                    tracing::warn!(%error, "session0 supervisor message receive failed");
+                    break;
+                }
+            };
+            match msg {
+                ServiceToCore::SessionTransition {
+                    from_session,
+                    to_session,
+                    generation,
+                    reason,
+                } => {
+                    tracing::info!(
+                        from_session,
+                        to_session,
+                        generation,
+                        ?reason,
+                        "host-core entering zero-disconnect session transition"
+                    );
+                    ipc_video.begin_transition();
+                    if crate::features::host::participants::members() > 0 {
+                        crate::features::host::participants::broadcast_host_event(
+                            crate::protocol::host_event::kind::SESSION_TRANSITION_START,
+                        );
+                    }
+                }
+                ServiceToCore::AgentDetached {
+                    session_id,
+                    generation,
+                    reason,
+                } => {
+                    tracing::info!(
+                        session_id,
+                        generation,
+                        %reason,
+                        "host-core detaching previous session-agent"
+                    );
+                    agent_client.detach();
+                }
+                attached @ ServiceToCore::AgentAttached { .. } => {
+                    match agent_client.attach(attached) {
+                        Ok(()) => {
+                            ipc_video.end_transition();
+                            crate::features::host::peer::screens::shared::wake_now();
+                            if crate::features::host::participants::members() > 0 {
+                                crate::features::host::participants::broadcast_host_event(
+                                    crate::protocol::host_event::kind::SESSION_TRANSITION_END,
+                                );
+                            }
+                        }
+                        Err(error) => {
+                            tracing::warn!(
+                                error = %format!("{error:#}"),
+                                "host-core failed to attach replacement session-agent"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        agent_client.detach();
+        if !alive() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    stop.cancel();
+}
+
+fn connect_supervisor_pipe(parent: u32, alive: &impl Fn() -> bool) -> Result<Option<Pipe>> {
+    while alive() {
+        match Pipe::client(&session0::SUPERVISOR_PIPE) {
+            Ok(Some(pipe)) => {
+                session0::verify_peer(&pipe, false, Some(parent))?;
+                return Ok(Some(pipe));
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(25)),
+            Err(error)
+                if error
+                    .downcast_ref::<windows::core::Error>()
+                    .is_some_and(|e| {
+                        e.code() == windows::Win32::Foundation::ERROR_PIPE_BUSY.to_hresult()
+                    }) =>
+            {
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(None)
+}
+
 type Incoming = tokio::sync::mpsc::Receiver<(Request, tokio::sync::oneshot::Sender<Reply>)>;
-async fn run_account(
-    mut incoming: Incoming,
-    session: u32,
-    running: &impl Fn() -> bool,
-) -> Result<()> {
+async fn run_account(mut incoming: Incoming, running: &impl Fn() -> bool) -> Result<()> {
     while running() {
         if !vault::applies()? {
             let command = tokio::select! { value=incoming.recv()=>value,_=tokio::time::sleep(Duration::from_millis(200))=>None };
@@ -584,7 +931,7 @@ async fn run_account(
             }
             continue;
         }
-        run_authorized_account(&mut incoming, session, running).await?;
+        run_authorized_account(&mut incoming, running).await?;
         if incoming.is_closed() {
             break;
         }
@@ -593,7 +940,6 @@ async fn run_account(
 }
 async fn run_authorized_account(
     incoming: &mut Incoming,
-    session: u32,
     running: &impl Fn() -> bool,
 ) -> Result<()> {
     let stores = CredentialStores::for_profile();
@@ -887,20 +1233,6 @@ async fn run_authorized_account(
         p.cancel().await;
     }
     if let Some(c) = client {
-        if presence.is_some()
-            && c.host.status().connected
-            && process::active_session() != session
-        {
-            tracing::info!(
-                session,
-                active = process::active_session(),
-                "active Windows session changed; notifying participants before resident exit"
-            );
-            crate::features::host::participants::broadcast_host_event(
-                crate::protocol::host_event::kind::SESSION_SWITCH,
-            );
-            tokio::time::sleep(Duration::from_millis(250)).await;
-        }
         c.host.retire();
         if let Some(p) = presence {
             p.close().await;

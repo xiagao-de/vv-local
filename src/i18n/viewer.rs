@@ -83,6 +83,7 @@ pub(crate) struct Viewer {
     /// Coded width, height
     pub coded_size: fn(u32, u32) -> String,
     pub changing_resolution: &'static str,
+    pub session_transitioning: &'static str,
     pub keep_watching: &'static str,
     pub performance_summary: &'static str,
     // Participants (participants.rs)
@@ -511,6 +512,7 @@ pub(crate) const ZH_CN: Viewer = Viewer {
     unknown_chroma: "未知色度",
     coded_size: |width, height| format!("编码 {width}×{height}"),
     changing_resolution: "正在切换分辨率…",
+    session_transitioning: "正在切换远程桌面会话…",
     keep_watching: "继续观看",
     performance_summary: "性能简报",
     participant_in_control: |name| format!("{name} 正在控制"),
@@ -894,6 +896,7 @@ pub(crate) const EN: Viewer = Viewer {
     unknown_chroma: "Unknown chroma",
     coded_size: |width, height| format!("coded {width}×{height}"),
     changing_resolution: "Changing resolution…",
+    session_transitioning: "Switching remote desktop session…",
     keep_watching: "Keep watching",
     performance_summary: "Performance summary",
     participant_in_control: |name| format!("{name} is in control"),

@@ -26,8 +26,8 @@ use anyhow::{Context, Result, anyhow};
 use farwing_client_core::media::capture::{Screen, Source};
 use farwing_client_core::media::publish::encode_group::{Choice, aggregate, choose};
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, mpsc as std_mpsc};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, mpsc as std_mpsc};
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 
@@ -160,6 +160,26 @@ pub(crate) struct IpcVideoPublisher {
     state: Mutex<PublisherState>,
     next_id: AtomicU64,
     next_request_id: AtomicU64,
+    transitioning: AtomicBool,
+}
+
+static ACTIVE_IPC_VIDEO: OnceLock<Arc<IpcVideoPublisher>> = OnceLock::new();
+
+/// Install the process-wide Session 0 [`IpcVideoPublisher`] inside Session 0 `host-core`.
+pub(crate) fn install_active(
+    publisher: Arc<IpcVideoPublisher>,
+) -> std::result::Result<(), Arc<IpcVideoPublisher>> {
+    ACTIVE_IPC_VIDEO.set(publisher)
+}
+
+/// Return the active Session 0 [`IpcVideoPublisher`] if this process is Session 0 `host-core`.
+pub(crate) fn active() -> Option<Arc<IpcVideoPublisher>> {
+    ACTIVE_IPC_VIDEO.get().cloned()
+}
+
+/// Whether this process is running with the Session 0 IPC video backend installed.
+pub(crate) fn is_active() -> bool {
+    ACTIVE_IPC_VIDEO.get().is_some()
 }
 
 impl Default for IpcVideoPublisher {
@@ -174,7 +194,24 @@ impl IpcVideoPublisher {
             state: Mutex::new(PublisherState::default()),
             next_id: AtomicU64::new(1),
             next_request_id: AtomicU64::new(1),
+            transitioning: AtomicBool::new(false),
         }
+    }
+
+    /// Mark that the interactive session is transitioning so peer tracks freeze
+    /// GoogCC bitrate estimation immediately without tearing down subscriptions.
+    pub(crate) fn begin_transition(&self) {
+        self.transitioning.store(true, Ordering::Release);
+    }
+
+    /// Clear the explicit transition flag after a replacement `session-agent` attaches.
+    pub(crate) fn end_transition(&self) {
+        self.transitioning.store(false, Ordering::Release);
+    }
+
+    /// True while a session transition is in flight OR while no `session-agent` is attached.
+    pub(crate) fn is_transitioning(&self) -> bool {
+        self.transitioning.load(Ordering::Acquire) || self.attached_info().is_none()
     }
 
     fn lock_state(&self) -> MutexGuard<'_, PublisherState> {
@@ -289,6 +326,7 @@ impl IpcVideoPublisher {
             }
             cmds
         };
+        self.transitioning.store(false, Ordering::Release);
         Self::send_commands(Some(sink), commands);
     }
 
@@ -845,6 +883,10 @@ impl VideoPublisher for Arc<IpcVideoPublisher> {
         joining: Joining,
     ) -> Box<dyn VideoSubscription> {
         IpcVideoPublisher::join_with(self, key, size, 0, true, joining)
+    }
+
+    fn is_transitioning(&self) -> bool {
+        IpcVideoPublisher::is_transitioning(self)
     }
 }
 
@@ -1505,5 +1547,32 @@ mod tests {
             last = Some(frame);
         }
         assert_eq!(last.unwrap().data, b"recovery-idr");
+    }
+
+    #[test]
+    fn transition_flag_freezes_and_resumes_cleanly_across_agent_swap() {
+        let publisher = Arc::new(IpcVideoPublisher::new());
+        // Before any agent attaches, publisher reports transitioning (freezes GoogCC).
+        assert!(VideoPublisher::is_transitioning(&publisher));
+
+        let sink1 = Arc::new(RecordingSink::default());
+        publisher.attach_agent(1, 1, sink1.clone(), vec![test_screen("display-0", 1920, 1080)], vec![]);
+        assert!(!VideoPublisher::is_transitioning(&publisher));
+
+        // Explicit begin_transition freezes immediately even before old agent detaches.
+        publisher.begin_transition();
+        assert!(VideoPublisher::is_transitioning(&publisher));
+
+        publisher.detach_agent(1);
+        assert!(VideoPublisher::is_transitioning(&publisher));
+
+        // Attaching replacement agent automatically clears transitioning.
+        let sink2 = Arc::new(RecordingSink::default());
+        publisher.attach_agent(2, 2, sink2.clone(), vec![test_screen("display-0", 1920, 1080)], vec![]);
+        assert!(!VideoPublisher::is_transitioning(&publisher));
+
+        // Explicit end_transition is idempotent.
+        publisher.end_transition();
+        assert!(!VideoPublisher::is_transitioning(&publisher));
     }
 }

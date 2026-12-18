@@ -62,16 +62,31 @@ impl Inventory {
 /// One display inventory for the whole process, read about once a second
 /// while any participant watches: the participants maintain their screens
 /// from it instead of each enumerating the drivers.
-pub(super) mod shared {
+pub(crate) mod shared {
     use super::Inventory;
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::{Arc, LazyLock};
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    use std::sync::{Arc, Condvar, LazyLock, Mutex};
     use std::time::Duration;
     use tokio::sync::watch;
 
     static LATEST: LazyLock<watch::Sender<Option<Arc<Inventory>>>> =
         LazyLock::new(|| watch::channel(None).0);
     static RUNNING: AtomicBool = AtomicBool::new(false);
+    static WAKE_SEQ: AtomicU64 = AtomicU64::new(0);
+    static WAKE_LOCK: LazyLock<(Mutex<u64>, Condvar)> =
+        LazyLock::new(|| (Mutex::new(0), Condvar::new()));
+
+    /// Immediately wake the shared display-inventory poller (e.g., when Session 0
+    /// attaches a replacement `session-agent` or receives `DisplayChanged`).
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub(crate) fn wake_now() {
+        let seq = WAKE_SEQ.fetch_add(1, Ordering::AcqRel) + 1;
+        let (lock, cv) = &*WAKE_LOCK;
+        if let Ok(mut guard) = lock.lock() {
+            *guard = seq;
+            cv.notify_all();
+        }
+    }
 
     /// The latest inventory; a change every read (also when the read
     /// failed, so the participants still check their tracks).
@@ -90,8 +105,17 @@ pub(super) mod shared {
     }
 
     fn run() {
+        let mut seen_wake = WAKE_SEQ.load(Ordering::Acquire);
         loop {
-            std::thread::sleep(Duration::from_secs(1));
+            let (lock, cv) = &*WAKE_LOCK;
+            if let Ok(guard) = lock.lock() {
+                let _ = cv.wait_timeout_while(guard, Duration::from_secs(1), |seq| {
+                    *seq == seen_wake
+                });
+            } else {
+                std::thread::sleep(Duration::from_secs(1));
+            }
+            seen_wake = WAKE_SEQ.load(Ordering::Acquire);
             if LATEST.receiver_count() == 0 {
                 RUNNING.store(false, Ordering::Release);
                 // A participant that subscribed meanwhile found it running.

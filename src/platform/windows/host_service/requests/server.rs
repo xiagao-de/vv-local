@@ -97,7 +97,19 @@ fn handle(request: Request, pid: u32) -> Result<Reply> {
         }
         Request::AudioRouting(_) => unreachable!("handled with the connection's routing"),
         Request::SecureDisplay(job) => {
-            let agent = process::Agent::start_display(process::session(pid)?, &job)?;
+            let caller_session = process::session(pid)?;
+            let target_session = if caller_session == 0 {
+                let active = process::active_session();
+                ensure!(
+                    active != 0 && active != u32::MAX,
+                    "{}",
+                    t().system.display_desktop_unavailable
+                );
+                active
+            } else {
+                caller_session
+            };
+            let agent = process::Agent::start_display(target_session, &job)?;
             match agent.wait(std::time::Duration::from_secs(20))? {
                 crate::platform::windows::display::secure::DONE => Reply::Done,
                 crate::platform::windows::display::secure::REFUSED => {

@@ -171,6 +171,10 @@ fn outputs() -> Result<Vec<(IDXGIAdapter1, IDXGIOutput1, Screen)>> {
 }
 
 pub(crate) fn screens() -> Result<Vec<Screen>> {
+    #[cfg(feature = "host")]
+    if let Some(ipc) = crate::features::host::session0::ipc_video::active() {
+        return Ok(ipc.screens());
+    }
     Ok(outputs()?
         .into_iter()
         .map(|(_, _, screen)| screen)
@@ -340,8 +344,7 @@ pub(crate) struct Frame {
 enum Backend {
     Dxgi(Duplication),
     Gdi(super::gdi::Capture),
-    #[cfg(feature = "host")]
-    Remote(Box<super::capture_service::Client>),
+    Detached,
 }
 pub(crate) struct Desktop {
     pub device: ID3D11Device,
@@ -355,38 +358,40 @@ pub(crate) struct Desktop {
     inventory: Option<inventory::Refresh>,
     sampler: super::cursor_shape::Sampler,
     pub cursor: Option<super::cursor_shape::Snapshot>,
-    // The privileged capture agent owns this when using the remote backend.
-    // Keep it until after the native capture resources have been destroyed.
+    #[cfg(feature = "host")]
+    input_desktop: Option<super::input::system::Desktop>,
     _power: Option<power::Request>,
     _gpu_scheduling: Option<super::gpu_scheduling::Lease>,
 }
 impl Desktop {
-    /// The background host, like the portable host, captures through the
-    /// service's capture agent: only the agent runs on the secure desktop.
+    /// Open local capture directly. When running as `SYSTEM` inside `session-agent`,
+    /// the thread automatically follows `Default` ↔ `Winlogon` input-desktop switches.
     pub fn open_selected(selected: &Screen) -> Result<Self> {
-        #[cfg(feature = "host")]
-        if let Some(remote) = super::capture_service::Client::connect(selected)? {
-            return Ok(Self {
-                device: remote.device.clone(),
-                screen: remote.screen.clone(),
-                generation: 0,
-                available: true,
-                backend: Backend::Remote(Box::new(remote)),
-                recovery: recovery::Recovery::new(false, std::time::Instant::now()),
-                recovery_probe: None,
-                refreshed: std::time::Instant::now(),
-                inventory: None,
-                sampler: Default::default(),
-                cursor: None,
-                _power: None,
-                _gpu_scheduling: Some(super::gpu_scheduling::Lease::new()),
-            });
-        }
         Self::open_local(selected)
     }
-    /// In this process (no capture service): a voice channel share, which
-    /// shows what its user sees and not the secure desktop.
+    /// Open local capture for `selected`.
     pub(crate) fn open_local(selected: &Screen) -> Result<Self> {
+        #[cfg(feature = "host")]
+        let mut input_desktop = if super::host_service::vault::sid(std::process::id())
+            .ok()
+            .as_deref()
+            == Some("S-1-5-18")
+        {
+            match super::input::system::Desktop::new() {
+                Ok(mut ctx) => {
+                    if let Ok(Some((desktop, name))) = ctx.changed() {
+                        let _ = ctx.switch(desktop, name);
+                    }
+                    Some(ctx)
+                }
+                Err(error) => {
+                    tracing::debug!(%error, "input desktop tracker unavailable for capture");
+                    None
+                }
+            }
+        } else {
+            None
+        };
         let power = power::Request::new()?;
         let screen = refresh(selected)?;
         let backend = match Duplication::open(&screen.device_name) {
@@ -408,8 +413,7 @@ impl Desktop {
         let device = match &backend {
             Backend::Dxgi(d) => d.device.clone(),
             Backend::Gdi(g) => g.device.clone(),
-            #[cfg(feature = "host")]
-            Backend::Remote(_) => unreachable!(),
+            Backend::Detached => unreachable!(),
         };
         let recovery = recovery::Recovery::new(
             matches!(backend, Backend::Dxgi(_)),
@@ -427,6 +431,8 @@ impl Desktop {
             inventory: None,
             sampler: Default::default(),
             cursor: None,
+            #[cfg(feature = "host")]
+            input_desktop: input_desktop.take(),
             _power: Some(power),
             _gpu_scheduling: Some(super::gpu_scheduling::Lease::new()),
         })
@@ -435,16 +441,13 @@ impl Desktop {
         match &self.backend {
             Backend::Dxgi(_) => "DXGI",
             Backend::Gdi(_) => "GDI",
-            #[cfg(feature = "host")]
-            Backend::Remote(r) => r.backend_name(),
+            Backend::Detached => "Detached",
         }
     }
     pub fn hdr_available(&self) -> bool {
         match &self.backend {
             Backend::Dxgi(d) => d.source_hdr.is_some(),
-            Backend::Gdi(_) => false,
-            #[cfg(feature = "host")]
-            Backend::Remote(r) => r.hdr,
+            Backend::Gdi(_) | Backend::Detached => false,
         }
     }
     fn replace(&mut self, backend: Backend) {
@@ -452,8 +455,7 @@ impl Desktop {
         self.device = match &backend {
             Backend::Dxgi(d) => d.device.clone(),
             Backend::Gdi(g) => g.device.clone(),
-            #[cfg(feature = "host")]
-            Backend::Remote(r) => r.device.clone(),
+            Backend::Detached => return,
         };
         self.backend = backend;
         self.generation = self.generation.wrapping_add(1);
@@ -467,14 +469,58 @@ impl Desktop {
         maximum: (u32, u32),
     ) -> Result<Option<Frame>> {
         #[cfg(feature = "host")]
-        if let Backend::Remote(remote) = &mut self.backend {
-            let result = remote.next(timeout, tier, cursor, hdr, maximum);
-            self.device = remote.device.clone();
-            self.screen = remote.screen.clone();
-            self.available = remote.available;
-            self.generation = remote.generation;
-            self.cursor = remote.cursor.clone();
-            return result;
+        if let Some(ctx) = &mut self.input_desktop
+            && let Ok(Some((desktop, name))) = ctx.changed()
+        {
+            self.recovery_probe = None;
+            self.backend = Backend::Detached;
+            Duplication::invalidate_all();
+            if let Err(error) = ctx.switch(desktop, name) {
+                tracing::warn!(%error, "capture thread failed to switch input desktop");
+                self.available = false;
+                return Ok(None);
+            }
+            tracing::info!(
+                ordinary = ctx.ordinary(),
+                "capture input desktop changed; rebuilding local backend"
+            );
+            let reopened = match Duplication::open(&self.screen.device_name) {
+                Ok(capture) => Ok(Backend::Dxgi(capture)),
+                Err(_) => super::gdi::Capture::new(&self.screen).map(Backend::Gdi),
+            };
+            match reopened {
+                Ok(reopened) => {
+                    self.replace(reopened);
+                    self.recovery = recovery::Recovery::new(
+                        matches!(self.backend, Backend::Dxgi(_)),
+                        std::time::Instant::now(),
+                    );
+                }
+                Err(error) => {
+                    tracing::debug!(%error, "capture backend rebuild deferred during desktop switch");
+                    self.available = false;
+                    return Ok(None);
+                }
+            }
+        }
+        if matches!(self.backend, Backend::Detached) {
+            let reopened = match Duplication::open(&self.screen.device_name) {
+                Ok(capture) => Ok(Backend::Dxgi(capture)),
+                Err(_) => super::gdi::Capture::new(&self.screen).map(Backend::Gdi),
+            };
+            match reopened {
+                Ok(reopened) => {
+                    self.replace(reopened);
+                    self.recovery = recovery::Recovery::new(
+                        matches!(self.backend, Backend::Dxgi(_)),
+                        std::time::Instant::now(),
+                    );
+                }
+                Err(_) => {
+                    self.available = false;
+                    return Ok(None);
+                }
+            }
         }
         self.cursor = match self.sampler.sample() {
             Ok(pointer) => Some(pointer),
@@ -556,8 +602,7 @@ impl Desktop {
         let frame = match &mut self.backend {
             Backend::Dxgi(d) => d.next(timeout, tier, cursor, hdr, maximum),
             Backend::Gdi(g) => g.next(request, cursor).map(Some),
-            #[cfg(feature = "host")]
-            Backend::Remote(_) => unreachable!(),
+            Backend::Detached => return Ok(None),
         };
         match frame {
             Ok(frame) => {

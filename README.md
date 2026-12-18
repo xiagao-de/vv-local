@@ -36,6 +36,7 @@
   - FCT v2 双通道控制隔离（可靠事件与不可靠高频鼠标移动分流 + QoS 优先级）；
   - 失焦/恢复与按键状态心跳对账，避免意外切回“仅观看”或卡键。
 - **网络、编解码与多屏稳定性增强**：
+  - **Windows 被控端 Session 0 双进程常驻架构**：`FarwingHostService`（`SYSTEM`）与 Session 0 常驻 `host-core`（`LocalService` + Service SID）分离，活跃会话由 `session-agent` 通过匿名共享内存 RingBuffer + 强 SDDL 管道热插拔承载采集/编码/音频；锁屏自动解锁、UAC、切换用户、注销重登、RDP↔控制台切换全程 **0 WebRTC 断线、0 ICE/DTLS 重协商**，切换期间冻结 GoogCC 码率估计并展示无打断过渡提示；
   - 保留虚拟网卡（VMware / Hyper-V / VirtualBox 等）ICE 候选与更稳健的 `Any` 地址回退；
   - TWCC RTCP MTU 自动分片、KCP 分片计数修复、RS-FEC 零分配与 x86_64 AVX2/SSSE3 SIMD 加速；
   - Windows DXVA D3D11.4 Fence 低延迟等待与无头 `ERROR_GEN_FAILURE (31)` 虚拟屏自动恢复。

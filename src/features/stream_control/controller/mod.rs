@@ -96,6 +96,9 @@ pub struct StreamControlSnapshot {
     /// shown once, also when its text repeats an earlier one. True when it
     /// offers to ask the host's user for control.
     pub remote_notice: Option<(u64, String, bool)>,
+    /// True while Session 0 host-core is hot-swapping the active Windows session
+    /// without disconnecting WebRTC.
+    pub session_transitioning: bool,
     pub persistence_error: Option<String>,
     pub network: NetworkControlSnapshot,
 }
@@ -147,6 +150,7 @@ struct StreamControlState {
     /// A take awaiting the host: its sequence, whether automatic, whether
     /// it asks the host's user.
     host_locked: Option<bool>,
+    session_transitioning: Option<Instant>,
     turn_request: Option<(i64, bool, bool)>,
     device_preferences: crate::features::viewing_settings::DevicePreferences,
     device_preferences_loaded: bool,
@@ -251,6 +255,7 @@ impl StreamControlHandle {
             remote_notices: 0,
             turn_request: None,
             host_locked: None,
+            session_transitioning: None,
             remote_cursor: cursor.clone(),
             cursor_sync_needed: false,
             cursor_desired_capture: true,
@@ -411,6 +416,13 @@ impl StreamControlHandle {
         lock(&self.shared).host_locked
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn session_transitioning(&self) -> bool {
+        lock(&self.shared)
+            .session_transitioning
+            .is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(15))
+    }
+
     #[cfg_attr(windows, allow(dead_code))]
     pub(crate) fn control_turn_pending(&self) -> bool {
         lock(&self.shared).turn_request.is_some()
@@ -501,6 +513,9 @@ impl StreamControlHandle {
                 .as_ref()
                 .filter(|(at, ..)| at.elapsed() < std::time::Duration::from_secs(3))
                 .map(|(_, number, notice, ask)| (*number, notice.clone(), *ask)),
+            session_transitioning: state
+                .session_transitioning
+                .is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(15)),
             persistence_error: state
                 .persistence_error
                 .clone()

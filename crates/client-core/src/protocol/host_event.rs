@@ -32,6 +32,11 @@ pub mod kind {
     pub const SESSION_LOCKED: i32 = 7;
     /// The host's interactive desktop is unlocked and signed in.
     pub const SESSION_UNLOCKED: i32 = 8;
+    /// Session 0 host-core is hot-swapping the active interactive desktop session
+    /// (zero WebRTC disconnect; controller shows a non-blocking status pill).
+    pub const SESSION_TRANSITION_START: i32 = 9;
+    /// Session 0 host-core has attached the new session-agent and resumed media.
+    pub const SESSION_TRANSITION_END: i32 = 10;
 }
 
 pub fn encode(kind: i32, actor: impl Into<String>) -> Vec<u8> {
@@ -63,4 +68,21 @@ pub fn decode_permissions(body: &[u8]) -> Result<Vec<String>> {
     Ok(farwing_protocol::caps::normalize(
         &Permissions::decode(body)?.grants,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn session_transition_events_round_trip() {
+        for expected in [kind::SESSION_TRANSITION_START, kind::SESSION_TRANSITION_END] {
+            let encoded = encode(expected, "");
+            let (header, body) = peer::decode(&encoded).expect("decode peer frame");
+            assert_eq!(header.frame_type(), Some(FrameType::HostEvent));
+            let event = decode(body).expect("decode HostEvent");
+            assert_eq!(event.kind, expected);
+            assert!(event.actor.is_empty());
+        }
+    }
 }

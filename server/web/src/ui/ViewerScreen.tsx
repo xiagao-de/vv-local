@@ -166,7 +166,10 @@ function hostEventText(e: HostEvent): string {
     case HostEventKind.SHUTTING_DOWN:
       return m.shuttingDown;
     case HostEventKind.SESSION_SWITCH:
+    case HostEventKind.SESSION_TRANSITION_START:
       return m.sessionSwitch;
+    case HostEventKind.SESSION_TRANSITION_END:
+      return '';
     case HostEventKind.DISPLAY_CHANGING:
       return e.actor ? m.displayChangedBy(e.actor.slice(0, 40)) : m.displayChanging;
     default:

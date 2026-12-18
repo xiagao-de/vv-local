@@ -66,6 +66,14 @@ pub(super) struct Duplication {
 }
 
 impl Duplication {
+    pub(super) fn invalidate_all() {
+        let mut sources = lock(&SOURCES);
+        for source in sources.values().filter_map(Weak::upgrade) {
+            lock(&source).fail();
+        }
+        sources.clear();
+    }
+
     pub(crate) fn open(name: &str) -> Result<Self> {
         let mut sources = lock(&SOURCES);
         sources.retain(|_, source| source.strong_count() > 0);

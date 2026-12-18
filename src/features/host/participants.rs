@@ -34,7 +34,13 @@ fn lifecycle(event: crate::platform::windows::host_lifecycle::Event) {
     }
     match event {
         Event::Suspending => broadcast_host_event(kind::SLEEPING),
-        Event::SessionSwitched => broadcast_host_event(kind::SESSION_SWITCH),
+        Event::SessionSwitched => {
+            // Session 0 host-core handles session transitions non-destructively
+            // via SESSION_TRANSITION_START / SESSION_TRANSITION_END.
+            if !crate::features::host::session0::ipc_video::is_active() {
+                broadcast_host_event(kind::SESSION_SWITCH);
+            }
+        }
         Event::Resumed => {}
     }
 }

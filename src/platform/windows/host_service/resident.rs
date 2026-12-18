@@ -16,7 +16,7 @@ use std::{
 #[cfg(feature = "desktop")]
 mod runtime;
 #[cfg(feature = "desktop")]
-pub(crate) use runtime::{paused, run, supervise};
+pub(crate) use runtime::{paused, run_host_core, supervise};
 
 static CONTROL: std::sync::LazyLock<String> =
     std::sync::LazyLock::new(|| crate::product::pipe_name("Resident.Control.v1"));

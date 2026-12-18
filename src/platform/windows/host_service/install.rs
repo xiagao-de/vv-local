@@ -252,6 +252,10 @@ fn ensure_idle(service: &Sc) -> Result<()> {
         .ok()
         .and_then(|v| v.parse::<u32>().ok())
         .unwrap_or(0);
+    let session_agent = std::fs::read_to_string(directory()?.join("session-agent.pid"))
+        .ok()
+        .and_then(|v| v.parse::<u32>().ok())
+        .unwrap_or(0);
     if resident != 0 {
         ensure!(
             matches!(
@@ -285,10 +289,12 @@ fn ensure_idle(service: &Sc) -> Result<()> {
                     .context(t().system.component_invalid_install_file_name)?,
             ))
         {
-            // A service-launched ordinary control center is not a privileged
-            // capture/input lease. Its host work was drained above; require the
-            // registered application image before excluding it from this check.
-            if super::vault::sid(entry.th32ProcessID)? != "S-1-5-18" {
+            // A service-launched ordinary control center or idle persistent
+            // session-agent is not a live remote session lease once Quiescent
+            // succeeded above; require the registered image before excluding it.
+            if super::vault::sid(entry.th32ProcessID)? != "S-1-5-18"
+                || (session_agent != 0 && entry.th32ProcessID == session_agent)
+            {
                 verify_client(entry.th32ProcessID)?;
             } else {
                 return Err(ActiveSession.into());
@@ -567,7 +573,7 @@ pub(crate) fn uninstall() -> Result<bool> {
     // One image now serves both the ordinary application and privileged roles.
     // Uninstall the service, not the running application. In particular, never
     // queue deletion of its stable path: a later reinstall could use that path.
-    for name in ["images.json", "resident.pid", "display-agent.json"] {
+    for name in ["images.json", "resident.pid", "session-agent.pid", "display-agent.json"] {
         let file = directory.join(name);
         if file.exists() {
             std::fs::remove_file(file)?;

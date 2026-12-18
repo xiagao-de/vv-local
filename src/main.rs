@@ -369,12 +369,6 @@ enum Commands {
     Service,
     #[cfg(feature = "desktop")]
     #[command(hide = true)]
-    HostResident {
-        #[arg(long)]
-        parent: u32,
-    },
-    #[cfg(feature = "desktop")]
-    #[command(hide = true)]
     HostCore {
         #[arg(long)]
         parent: u32,
@@ -382,14 +376,6 @@ enum Commands {
     #[cfg(feature = "desktop")]
     #[command(hide = true)]
     InputAgent {
-        #[arg(long)]
-        pipe: String,
-        #[arg(long)]
-        parent: u32,
-    },
-    #[cfg(feature = "desktop")]
-    #[command(hide = true)]
-    CaptureAgent {
         #[arg(long)]
         pipe: String,
         #[arg(long)]
@@ -439,12 +425,6 @@ enum Commands {
     #[cfg(feature = "host")]
     #[command(hide = true)]
     EncoderProbe,
-    #[cfg(feature = "desktop")]
-    #[command(hide = true)]
-    DesktopAccess {
-        #[arg(long)]
-        parent: u32,
-    },
 
     #[cfg(feature = "plugins")]
     #[command(hide = true)]
@@ -939,13 +919,10 @@ fn main() -> Result<()> {
         #[cfg(feature = "desktop")]
         Some(
             Commands::Notification { .. }
-            | Commands::DesktopAccess { .. }
             | Commands::Component { .. }
             | Commands::Service
-            | Commands::HostResident { .. }
             | Commands::HostCore { .. }
             | Commands::InputAgent { .. }
-            | Commands::CaptureAgent { .. }
             | Commands::SessionAgent { .. }
             | Commands::DisplayAgent { .. },
         ) => true,
@@ -1095,15 +1072,9 @@ fn main() -> Result<()> {
         #[cfg(feature = "desktop")]
         Commands::Service => farwing::application::host_service(),
         #[cfg(feature = "desktop")]
-        Commands::HostResident { parent } => farwing::application::host_resident(parent),
-        #[cfg(feature = "desktop")]
         Commands::HostCore { parent } => farwing::application::host_core(parent),
         #[cfg(feature = "desktop")]
         Commands::InputAgent { pipe, parent } => farwing::application::input_agent(&pipe, parent),
-        #[cfg(feature = "desktop")]
-        Commands::CaptureAgent { pipe, parent } => {
-            farwing::application::capture_agent(&pipe, parent)
-        }
         #[cfg(feature = "desktop")]
         Commands::SessionAgent { pipe, parent } => {
             farwing::application::session_agent(&pipe, parent)
@@ -1122,8 +1093,6 @@ fn main() -> Result<()> {
         Commands::PluginVideoHost => farwing::plugins::video::host(),
         #[cfg(feature = "host")]
         Commands::EncoderProbe => farwing::application::encoder_probe(),
-        #[cfg(feature = "desktop")]
-        Commands::DesktopAccess { parent } => farwing::application::desktop_access(parent),
         #[cfg(feature = "desktop")]
         Commands::Notification { .. } => {
             unreachable!("notification activation is handled before application startup")
@@ -1636,7 +1605,12 @@ mod tests {
             accepts(&["wol-configure", "--interface", "test", "--mac", "test"]),
             cfg!(feature = "desktop")
         );
-        for command in ["input-agent", "capture-agent", "session-agent"] {
+        assert_eq!(
+            accepts(&["host-core", "--parent", "1"]),
+            cfg!(feature = "desktop"),
+            "host-core"
+        );
+        for command in ["input-agent", "session-agent"] {
             assert_eq!(
                 accepts(&[command, "--pipe", "test", "--parent", "1"]),
                 cfg!(feature = "desktop"),

@@ -713,6 +713,10 @@ export const HostEventKind = {
   SHUTTING_DOWN: 4,
   SESSION_SWITCH: 5,
   DISPLAY_CHANGING: 6,
+  SESSION_LOCKED: 7,
+  SESSION_UNLOCKED: 8,
+  SESSION_TRANSITION_START: 9,
+  SESSION_TRANSITION_END: 10,
 } as const;
 
 export function parseHostEvent(body: Uint8Array): HostEvent {

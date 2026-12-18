@@ -11,4 +11,6 @@ pub(crate) mod protocol;
 #[allow(dead_code)]
 pub(crate) mod ring_buffer;
 #[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) mod supervisor;
+#[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) mod user_isolation;

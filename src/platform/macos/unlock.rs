@@ -548,6 +548,21 @@ mod tests {
             .expect("apply SESSION_LOCKED");
         assert_eq!(sc.host_locked(), Some(true));
 
+        // Verify non-disconnecting SESSION_TRANSITION_START / END updates viewer pill state
+        // without clearing lock state or disconnecting control.
+        assert!(!sc.session_transitioning());
+        let start_frame = host_event::encode(host_event::kind::SESSION_TRANSITION_START, "");
+        sc.handle_protocol_message(&start_frame)
+            .expect("apply SESSION_TRANSITION_START");
+        assert!(sc.session_transitioning());
+        assert!(sc.snapshot().session_transitioning);
+        let end_frame = host_event::encode(host_event::kind::SESSION_TRANSITION_END, "");
+        sc.handle_protocol_message(&end_frame)
+            .expect("apply SESSION_TRANSITION_END");
+        assert!(!sc.session_transitioning());
+        assert!(!sc.snapshot().session_transitioning);
+        assert_eq!(sc.host_locked(), Some(true));
+
         // Enabling control queues ControlTurn(take=true) asynchronously.
         sc.set_mouse_mode(MouseMode::Local)
             .expect("enable Local mouse mode");

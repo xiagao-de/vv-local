@@ -96,6 +96,7 @@ impl StreamControlHandle {
                 && !state.annotation.enabled
                 && !state.annotation.toggling();
             state.host_locked = None;
+            state.session_transitioning = None;
             self.endpoints.microphone.disconnect();
             self.endpoints.clipboard.suspend();
             self.endpoints.files.capabilities(false);
@@ -355,6 +356,12 @@ impl StreamControlHandle {
             }
             kind::SESSION_UNLOCKED => {
                 state.host_locked = Some(false);
+            }
+            kind::SESSION_TRANSITION_START => {
+                state.session_transitioning = Some(std::time::Instant::now());
+            }
+            kind::SESSION_TRANSITION_END => {
+                state.session_transitioning = None;
             }
             _ => {}
         }

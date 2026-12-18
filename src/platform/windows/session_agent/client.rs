@@ -313,7 +313,14 @@ fn spawn_control_pump(
                                     devices,
                                 );
                             }
-                            other => video.on_agent_event(generation, other),
+                            other => {
+                                let display_changed =
+                                    matches!(other, AgentToCore::DisplayChanged { .. });
+                                video.on_agent_event(generation, other);
+                                if display_changed {
+                                    crate::features::host::peer::screens::shared::wake_now();
+                                }
+                            }
                         }
                     }
 

@@ -791,6 +791,31 @@ fn hud_floating_drawer(
     (area.response.rect, closed)
 }
 
+fn hud_session_transition_pill(ctx: &egui::Context, canvas: egui::Rect) {
+    let text = crate::i18n::t().viewer.session_transitioning;
+    egui::Area::new("macos_viewer_session_transition_pill".into())
+        .order(egui::Order::Foreground)
+        .interactable(false)
+        .constrain_to(canvas)
+        .pivot(egui::Align2::CENTER_TOP)
+        .fixed_pos(canvas.center_top() + vec2(0.0, 14.0))
+        .show(ctx, |ui| {
+            egui::Frame::NONE
+                .fill(Color32::from_rgba_unmultiplied(18, 22, 32, 224))
+                .corner_radius(CornerRadius::same(16))
+                .stroke(Stroke::new(1.0, Color32::from_rgba_unmultiplied(120, 160, 255, 110)))
+                .inner_margin(egui::Margin::symmetric(16, 8))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        ui.add(egui::Spinner::new().size(13.0).color(ACCENT));
+                        ui.label(RichText::new(text).size(12.5).color(HUD_TEXT));
+                    });
+                });
+        });
+    ctx.request_repaint_after(Duration::from_millis(33));
+}
+
 fn hud_floating_toast(ctx: &egui::Context, canvas: egui::Rect, notice: &str) {
     let max_w = (canvas.width() - 32.0).clamp(180.0, 520.0);
     egui::Area::new("macos_viewer_floating_notice".into())
@@ -1329,7 +1354,9 @@ impl ActiveViewer {
             }
         }
 
-        if let Some(notice) = hud_notice {
+        if snap.as_ref().is_some_and(|s| s.session_transitioning) {
+            hud_session_transition_pill(ui.ctx(), canvas);
+        } else if let Some(notice) = hud_notice {
             hud_floating_toast(ui.ctx(), canvas, &notice);
         }
         if self.perf_overlay_open

@@ -92,19 +92,8 @@ fn serve() -> Result<()> {
             }
             result
         });
-        let captures = scope.spawn(|| {
-            let result =
-                crate::platform::windows::capture_service::serve(|| !STOP.load(Ordering::Acquire));
-            if result.is_err() {
-                STOP.store(true, Ordering::Release);
-            }
-            result
-        });
         let result = serve_input();
         STOP.store(true, Ordering::Release);
-        let capture_result = captures
-            .join()
-            .map_err(|_| anyhow::anyhow!("采集服务线程异常"))?;
         let resident_result = residents
             .join()
             .map_err(|_| anyhow::anyhow!("后台服务线程异常"))?;
@@ -114,7 +103,6 @@ fn serve() -> Result<()> {
                     .join()
                     .map_err(|_| anyhow::anyhow!("用户后台守护线程异常"))?,
             )
-            .and(capture_result)
             .and(resident_result)
     })
 }

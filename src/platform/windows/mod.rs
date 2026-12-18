@@ -7,8 +7,6 @@ pub(crate) mod annotation;
 #[cfg(feature = "publish")]
 pub(crate) mod capture;
 #[cfg(feature = "host")]
-pub(crate) mod capture_service;
-#[cfg(feature = "host")]
 pub(crate) mod components;
 pub(crate) mod credentials;
 pub(crate) mod desktop_state;

@@ -40,6 +40,16 @@ pub(super) fn start() {
     if cfg!(test) || RUNNING.swap(true, Ordering::AcqRel) {
         return;
     }
+    if let Some(ipc) = crate::features::host::session0::ipc_video::active() {
+        if let Err(error) = std::thread::Builder::new()
+            .name("participant-overlay-ipc".into())
+            .spawn(move || run_ipc(ipc))
+        {
+            RUNNING.store(false, Ordering::Release);
+            tracing::warn!(%error, "participant IPC overlay thread could not start");
+        }
+        return;
+    }
     if !platform::capture_exclusion() {
         RUNNING.store(false, Ordering::Release);
         static LOGGED: AtomicBool = AtomicBool::new(false);
@@ -54,6 +64,49 @@ pub(super) fn start() {
     {
         RUNNING.store(false, Ordering::Release);
         tracing::warn!(%error, "participant overlay thread could not start");
+    }
+}
+
+fn run_ipc(ipc: std::sync::Arc<crate::features::host::session0::ipc_video::IpcVideoPublisher>) {
+    let runtime = match tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(error) => {
+            RUNNING.store(false, Ordering::Release);
+            tracing::warn!(%error, "participant IPC overlay runtime could not start");
+            return;
+        }
+    };
+    let (mut members, _) = super::subscribe();
+    let mut last_summary = None::<String>;
+    loop {
+        members.borrow_and_update();
+        let snapshot = super::snapshot();
+        if snapshot.is_empty() {
+            ipc.set_overlay_state(false, String::new());
+            RUNNING.store(false, Ordering::Release);
+            if super::members() == 0 || RUNNING.swap(true, Ordering::AcqRel) {
+                return;
+            }
+            continue;
+        }
+        let summary = snapshot
+            .iter()
+            .map(label)
+            .collect::<Vec<_>>()
+            .join(", ");
+        if last_summary.as_deref() != Some(summary.as_str()) {
+            ipc.set_overlay_state(true, summary.clone());
+            last_summary = Some(summary);
+        }
+        runtime.block_on(async {
+            tokio::select! {
+                _ = members.changed() => (),
+                _ = tokio::time::sleep(Duration::from_secs(5)) => (),
+            }
+        });
     }
 }
 

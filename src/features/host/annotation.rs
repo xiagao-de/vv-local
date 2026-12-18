@@ -165,12 +165,63 @@ impl Receiver {
                     .filter(|(_, refused)| refused.is_none())
                     .map(|(w, _)| &w.op)
                     .collect();
-                let mut outcomes = match backend.exchange(context, &ops, &cancel) {
-                    Ok(outcomes) => outcomes.into_iter(),
-                    Err(error) => {
-                        tracing::warn!(%error, "host annotation renderer failed; overlay cleared");
-                        backend = agent::Backend::default();
-                        vec![Err(Refusal::Failed); ops.len()].into_iter()
+                let mut outcomes = if let Some(ipc) =
+                    crate::features::host::session0::ipc_video::active()
+                {
+                    if ops.is_empty() {
+                        Vec::new().into_iter()
+                    } else {
+                        use prost::Message as _;
+                        let proto_ctx =
+                            crate::features::host::session0::protocol::AnnotationContext {
+                                allowed: context.allowed,
+                                current: context.current,
+                                screens: context.screens,
+                            };
+                        let encoded_ops: Vec<Vec<u8>> = ops
+                            .iter()
+                            .map(|op| {
+                                protocol::Annotation {
+                                    op: Some((*op).clone()),
+                                }
+                                .encode_to_vec()
+                            })
+                            .collect();
+                        match ipc.exchange_annotation(
+                            proto_ctx,
+                            encoded_ops,
+                            Duration::from_secs(5),
+                        ) {
+                            Ok(results) => results
+                                .into_iter()
+                                .map(|res| {
+                                    res.map_or(Ok(()), |refusal| {
+                                        Err(match refusal {
+                                            crate::features::host::session0::protocol::AnnotationRefusal::SignedOut => Refusal::SignedOut,
+                                            crate::features::host::session0::protocol::AnnotationRefusal::Locked => Refusal::Locked,
+                                            crate::features::host::session0::protocol::AnnotationRefusal::NotAllowed => Refusal::NotAllowed,
+                                            crate::features::host::session0::protocol::AnnotationRefusal::Off => Refusal::Off,
+                                            crate::features::host::session0::protocol::AnnotationRefusal::Invalid => Refusal::Invalid,
+                                            crate::features::host::session0::protocol::AnnotationRefusal::Failed => Refusal::Failed,
+                                        })
+                                    })
+                                })
+                                .collect::<Vec<_>>()
+                                .into_iter(),
+                            Err(error) => {
+                                tracing::warn!(%error, "session0 host annotation RPC failed");
+                                vec![Err(Refusal::Failed); ops.len()].into_iter()
+                            }
+                        }
+                    }
+                } else {
+                    match backend.exchange(context, &ops, &cancel) {
+                        Ok(outcomes) => outcomes.into_iter(),
+                        Err(error) => {
+                            tracing::warn!(%error, "host annotation renderer failed; overlay cleared");
+                            backend = agent::Backend::default();
+                            vec![Err(Refusal::Failed); ops.len()].into_iter()
+                        }
                     }
                 };
                 let stale = |work: &Work| work.generation != super::lock(&state).generation || cancel.is_cancelled();
