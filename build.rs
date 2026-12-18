@@ -1,15 +1,60 @@
 fn main() {
-    assert_eq!(
-        std::env::var("CARGO_CFG_TARGET_OS").as_deref(),
-        Ok("windows"),
-        "Farwing currently supports Windows only; other platform backends were removed"
+    let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
+    assert!(
+        matches!(target_os.as_str(), "windows" | "macos"),
+        "Farwing currently supports Windows and macOS only (got target_os={target_os:?})"
     );
-    windows_resources();
-    build_neteq();
+    if target_os == "windows" {
+        windows_resources();
+        #[cfg(feature = "desktop")]
+        bundle_drivers();
+    } else {
+        build_macos_native();
+    }
+    build_neteq(&target_os);
     #[cfg(feature = "controller")]
     build_fonts();
-    #[cfg(feature = "desktop")]
-    bundle_drivers();
+}
+
+fn build_macos_native() {
+    let sources = [
+        "src/platform/macos/native/macos_media.mm",
+        "src/platform/macos/native/macos_viewer.mm",
+        "src/platform/macos/native/macos_webview.mm",
+    ];
+    println!("cargo:rerun-if-changed=ui/macos-control-center/dist/index.html");
+    let mut build = cc::Build::new();
+    build
+        .cpp(true)
+        .opt_level(3)
+        .flag("-ObjC++")
+        .flag("-std=c++17")
+        .flag("-fobjc-arc")
+        .warnings(false);
+    for source in sources {
+        println!("cargo:rerun-if-changed={source}");
+        build.file(source);
+    }
+    build.compile("farwing_macos_native");
+    for framework in [
+        "Foundation",
+        "AppKit",
+        "ApplicationServices",
+        "CoreFoundation",
+        "CoreGraphics",
+        "CoreMedia",
+        "CoreVideo",
+        "IOSurface",
+        "Metal",
+        "QuartzCore",
+        "VideoToolbox",
+        "ScreenCaptureKit",
+        "SystemConfiguration",
+        "AVFoundation",
+        "WebKit",
+    ] {
+        println!("cargo:rustc-link-lib=framework={framework}");
+    }
 }
 
 fn windows_resources() {
@@ -22,7 +67,21 @@ fn windows_resources() {
     } else {
         &["FARWING_NO_TRAY"]
     };
-    embed_resource::compile_for("assets/windows.rc", ["Farwing"], defines)
+    #[cfg(windows)]
+    let rc_path = std::path::PathBuf::from("assets/windows.rc");
+    #[cfg(not(windows))]
+    let rc_path = {
+        let manifest_dir = std::env::var("CARGO_MANIFEST_DIR")
+            .expect("CARGO_MANIFEST_DIR")
+            .replace('\\', "/");
+        let raw = std::fs::read_to_string("assets/windows.rc").expect("read assets/windows.rc");
+        let rewritten = raw.replace("\"assets/", &format!("\"{manifest_dir}/assets/"));
+        let path = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap())
+            .join("windows-cross.rc");
+        std::fs::write(&path, rewritten).expect("write cross-compile windows.rc");
+        path
+    };
+    embed_resource::compile_for(&rc_path, ["Farwing"], defines)
         .manifest_required()
         .expect("compile Windows application icon");
 }
@@ -151,7 +210,7 @@ fn build_fonts() {
     }
 }
 
-fn build_neteq() {
+fn build_neteq(target_os: &str) {
     let root = std::path::Path::new("vendor/webrtc_neteq");
     println!("cargo:rerun-if-changed=vendor/webrtc_neteq");
     println!("cargo:rerun-if-changed=src/media/audio/neteq_bridge.cc");
@@ -168,10 +227,16 @@ fn build_neteq() {
             .define("WEBRTC_APM_DEBUG_DUMP", "0")
             .define("WEBRTC_OPUS_SUPPORT_120MS_PTIME", "1")
             .warnings(false);
-        build
-            .define("WEBRTC_WIN", None)
-            .define("NOMINMAX", None)
-            .define("WIN32_LEAN_AND_MEAN", None);
+        if target_os == "windows" {
+            build
+                .define("WEBRTC_WIN", None)
+                .define("NOMINMAX", None)
+                .define("WIN32_LEAN_AND_MEAN", None);
+        } else if target_os == "macos" {
+            build
+                .define("WEBRTC_POSIX", None)
+                .define("WEBRTC_MAC", None);
+        }
     }
     cpp.cpp(true)
         .std("c++17")
@@ -190,6 +255,8 @@ fn build_neteq() {
     }
     cpp.compile("farwing_neteq");
     c.compile("farwing_neteq_dsp");
-    println!("cargo:rustc-link-lib=winmm");
-    println!("cargo:rustc-link-lib=ws2_32");
+    if target_os == "windows" {
+        println!("cargo:rustc-link-lib=winmm");
+        println!("cargo:rustc-link-lib=ws2_32");
+    }
 }

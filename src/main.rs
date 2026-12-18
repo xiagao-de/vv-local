@@ -1,25 +1,317 @@
-#![windows_subsystem = "windows"]
+#![cfg_attr(windows, windows_subsystem = "windows")]
 #![allow(
     non_snake_case,
     reason = "The executable uses the Farwing product name."
 )]
 
+#[cfg(target_os = "macos")]
+fn main() -> anyhow::Result<()> {
+    use clap::{Parser, Subcommand};
+    use std::path::PathBuf;
+
+    #[derive(Parser)]
+    #[command(
+        name = "Farwing",
+        version,
+        about = "Farwing Client (macOS — native host & CLI)"
+    )]
+    struct MacCli {
+        /// 配置档名称，隔离身份、配置和凭据
+        #[arg(long, global = true, value_name = "NAME")]
+        profile: Option<String>,
+        #[command(subcommand)]
+        command: Option<MacCommands>,
+    }
+
+    #[cfg(feature = "host")]
+    #[derive(Subcommand)]
+    enum MacTrustedAction {
+        /// 列出所有已信任的主控设备
+        List,
+        /// 添加信任的主控设备
+        Add {
+            device_id: String,
+            #[arg(long)]
+            key: String,
+            #[arg(long)]
+            name: Option<String>,
+            #[arg(long = "grant", value_delimiter = ',')]
+            grants: Vec<String>,
+        },
+        /// 移除已信任设备
+        Remove { device_id: String },
+    }
+
+    #[cfg(feature = "host")]
+    #[derive(Subcommand)]
+    enum MacServiceAction {
+        /// 安装当前用户的 launchd LaunchAgent（开机/登录自动启动被控端）
+        Install {
+            /// 强制无服务器纯直连模式
+            #[arg(long)]
+            serverless: bool,
+            /// 指定直连监听端口
+            #[arg(long)]
+            port: Option<u16>,
+            /// 指定可执行文件路径（默认使用当前 Farwing 可执行文件）
+            #[arg(long)]
+            binary: Option<PathBuf>,
+            /// 仅写入 plist，不立即启动
+            #[arg(long)]
+            no_start: bool,
+        },
+        /// 停止并卸载当前用户的 LaunchAgent
+        Uninstall,
+        /// 启动或重启已安装的 LaunchAgent
+        Start,
+        /// 停止正在运行的 LaunchAgent（保留 plist）
+        Stop,
+        /// 查看 LaunchAgent 安装与运行状态
+        Status,
+    }
+
+    #[derive(Subcommand)]
+    enum MacServerAction {
+        /// 保存服务器地址（可选固定证书指纹或导入自定义 CA）
+        Set {
+            address: String,
+            #[arg(long)]
+            pin: Option<String>,
+            #[arg(long)]
+            ca: Option<PathBuf>,
+        },
+        /// 显示当前服务器设置
+        Show,
+        /// 连接服务器，显示证书指纹与服务器信息（不保存）
+        Probe { address: String },
+    }
+
+    #[derive(Subcommand)]
+    enum MacCommands {
+        /// 检测本机硬件、网卡、路由、数据目录与 NetEq 音频引擎
+        Probe,
+        /// 显示本机的设备 ID 与设备公钥
+        Id,
+        /// 配置或检测 Farwing Server
+        Server {
+            #[command(subcommand)]
+            action: MacServerAction,
+        },
+        /// 登录到已配置的 Farwing Server
+        Login {
+            #[arg(long)]
+            server: Option<String>,
+            #[arg(long)]
+            username: Option<String>,
+            #[arg(long)]
+            password_stdin: bool,
+        },
+        /// 退出登录并清除本机凭据
+        Logout,
+        /// 列出当前账号下的设备
+        Devices,
+        /// 发现局域网中的 Farwing 被控端
+        #[cfg(feature = "controller")]
+        Lan {
+            #[arg(long, default_value_t = 2)]
+            seconds: u64,
+        },
+        /// 作为 macOS 被控端运行（支持无服务器直连与 Farwing Server）
+        #[cfg(feature = "host")]
+        Host {
+            /// 强制无服务器纯直连模式（即使已登录服务器）
+            #[arg(long)]
+            serverless: bool,
+            /// 启动时自动开启「允许被控」
+            #[arg(long)]
+            allow: bool,
+            /// 指定直连监听端口（默认 21118）
+            #[arg(long)]
+            port: Option<u16>,
+            /// 启动前触发 macOS 录屏与辅助功能权限请求弹窗
+            #[arg(long)]
+            request_tcc: bool,
+            /// 运行指定秒数后自动退出（用于冒烟测试）
+            #[arg(long, hide = true)]
+            seconds: Option<u64>,
+        },
+        /// 管理直连信任设备列表
+        #[cfg(feature = "host")]
+        Trusted {
+            #[command(subcommand)]
+            action: MacTrustedAction,
+        },
+        /// 作为 macOS 主控端连接到 Farwing 被控端（原生 Metal + VideoToolbox 硬解窗口）
+        #[cfg(feature = "controller")]
+        Connect {
+            /// 服务器账号下的设备 ID 或别名
+            target: Option<String>,
+            /// 无服务器直连目标地址（例如 192.168.1.10 或 192.168.1.10:28890）
+            #[arg(long)]
+            direct: Option<String>,
+            /// 访客协助码（配合 --direct 使用）
+            #[arg(long)]
+            code: Option<String>,
+            /// 请求被控端本地弹窗确认（配合 --direct 使用）
+            #[arg(long)]
+            ask: bool,
+        },
+        /// 管理 macOS 后台常驻被控服务（launchd LaunchAgent）
+        #[cfg(feature = "host")]
+        Service {
+            #[command(subcommand)]
+            action: MacServiceAction,
+        },
+        /// 打开 Farwing macOS 原生图形主界面（双击 Farwing.app 时的默认入口）
+        #[cfg(feature = "desktop")]
+        Gui,
+    }
+
+    // Filter out macOS Finder / LaunchServices process serial number args (`-psn_...`)
+    // so double-clicking Farwing.app never fails CLI argument parsing.
+    let raw_args: Vec<std::ffi::OsString> = std::env::args_os()
+        .enumerate()
+        .filter(|(idx, arg)| {
+            *idx == 0
+                || !arg
+                    .to_str()
+                    .is_some_and(|s| s.starts_with("-psn_"))
+        })
+        .map(|(_, arg)| arg)
+        .collect();
+    let cli = MacCli::parse_from(raw_args);
+    farwing::product::init_profile(cli.profile.as_deref())?;
+    #[cfg(feature = "desktop")]
+    let command = cli.command.unwrap_or(MacCommands::Gui);
+    #[cfg(not(feature = "desktop"))]
+    let Some(command) = cli.command else {
+        use clap::CommandFactory;
+        MacCli::command().print_help()?;
+        return Ok(());
+    };
+    // The Control Center installs the file logger used by diagnostic exports.
+    #[cfg(feature = "desktop")]
+    let gui = matches!(command, MacCommands::Gui);
+    #[cfg(not(feature = "desktop"))]
+    let gui = false;
+    if !gui {
+        let _ = tracing_subscriber::fmt()
+            .with_env_filter(
+                tracing_subscriber::EnvFilter::try_from_default_env()
+                    .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("warn")),
+            )
+            .with_writer(std::io::stderr)
+            .try_init();
+    }
+    match command {
+        #[cfg(feature = "desktop")]
+        MacCommands::Gui => farwing::macos_cli::gui(),
+        MacCommands::Probe => farwing::macos_cli::probe(),
+        MacCommands::Id => farwing::macos_cli::id(),
+        MacCommands::Server { action } => match action {
+            MacServerAction::Set { address, pin, ca } => {
+                tokio::runtime::Runtime::new()?
+                    .block_on(farwing::macos_cli::server_set(&address, pin.as_deref(), ca.as_deref()))
+            }
+            MacServerAction::Show => farwing::macos_cli::server_show(),
+            MacServerAction::Probe { address } => tokio::runtime::Runtime::new()?
+                .block_on(farwing::macos_cli::server_probe(&address)),
+        },
+        MacCommands::Login {
+            server,
+            username,
+            password_stdin,
+        } => tokio::runtime::Runtime::new()?.block_on(farwing::macos_cli::login(
+            server.as_deref(),
+            username,
+            password_stdin,
+        )),
+        MacCommands::Logout => {
+            tokio::runtime::Runtime::new()?.block_on(farwing::macos_cli::logout())
+        }
+        MacCommands::Devices => {
+            tokio::runtime::Runtime::new()?.block_on(farwing::macos_cli::devices())
+        }
+        #[cfg(feature = "controller")]
+        MacCommands::Lan { seconds } => {
+            tokio::runtime::Runtime::new()?.block_on(farwing::macos_cli::lan(seconds))
+        }
+        #[cfg(feature = "host")]
+        MacCommands::Host {
+            serverless,
+            allow,
+            port,
+            request_tcc,
+            seconds,
+        } => tokio::runtime::Runtime::new()?.block_on(farwing::macos_cli::host(
+            serverless,
+            allow,
+            port,
+            request_tcc,
+            seconds,
+        )),
+        #[cfg(feature = "host")]
+        MacCommands::Trusted { action } => match action {
+            MacTrustedAction::List => farwing::macos_cli::trusted_list(),
+            MacTrustedAction::Add {
+                device_id,
+                key,
+                name,
+                grants,
+            } => farwing::macos_cli::trusted_add(&device_id, &key, name.as_deref(), grants),
+            MacTrustedAction::Remove { device_id } => farwing::macos_cli::trusted_remove(&device_id),
+        },
+        #[cfg(feature = "controller")]
+        MacCommands::Connect {
+            target,
+            direct,
+            code,
+            ask,
+        } => farwing::macos_cli::connect(target, direct, code, ask),
+        #[cfg(feature = "host")]
+        MacCommands::Service { action } => match action {
+            MacServiceAction::Install {
+                serverless,
+                port,
+                binary,
+                no_start,
+            } => farwing::macos_cli::service_install(serverless, port, binary.as_deref(), no_start),
+            MacServiceAction::Uninstall => farwing::macos_cli::service_uninstall(),
+            MacServiceAction::Start => farwing::macos_cli::service_start(),
+            MacServiceAction::Stop => farwing::macos_cli::service_stop(),
+            MacServiceAction::Status => farwing::macos_cli::service_status(),
+        },
+    }
+}
+
+#[cfg(windows)]
 use std::path::PathBuf;
 
+#[cfg(windows)]
 use anyhow::Result;
+#[cfg(windows)]
 use clap::{Parser, Subcommand};
+#[cfg(windows)]
 use farwing::account::api;
+#[cfg(windows)]
 use farwing::account::client::AuthenticatedClient;
+#[cfg(windows)]
 use farwing::account::login;
+#[cfg(windows)]
 #[cfg(feature = "desktop")]
 use farwing::application::app;
+#[cfg(windows)]
 use farwing::diagnostics::logging;
+#[cfg(windows)]
 #[cfg(feature = "controller")]
 use farwing::media;
+#[cfg(windows)]
 use farwing::product;
+#[cfg(windows)]
 #[cfg(feature = "controller")]
 use farwing::session::controller;
 
+#[cfg(windows)]
 #[derive(Parser)]
 #[command(
     name = "Farwing",
@@ -42,6 +334,7 @@ struct Cli {
     command: Option<Commands>,
 }
 
+#[cfg(windows)]
 #[derive(Subcommand)]
 enum Commands {
     #[cfg(feature = "desktop")]
@@ -316,6 +609,7 @@ enum Commands {
     },
 }
 
+#[cfg(windows)]
 #[cfg(all(feature = "controller", feature = "publish"))]
 #[derive(Subcommand)]
 enum DevCameraAction {
@@ -350,6 +644,7 @@ enum DevCameraAction {
     },
 }
 
+#[cfg(windows)]
 #[cfg(feature = "controller")]
 #[derive(Subcommand)]
 enum DevAction {
@@ -528,6 +823,7 @@ enum DevAction {
     },
 }
 
+#[cfg(windows)]
 #[derive(Subcommand)]
 enum FriendAction {
     /// 列出好友与待处理的申请
@@ -544,6 +840,7 @@ enum FriendAction {
     Remove { user_id: String },
 }
 
+#[cfg(windows)]
 #[derive(Subcommand)]
 enum GrantAction {
     /// 显示给某位好友的授权
@@ -563,6 +860,7 @@ enum GrantAction {
     },
 }
 
+#[cfg(windows)]
 #[cfg(feature = "host")]
 #[derive(Subcommand)]
 enum TrustedAction {
@@ -588,6 +886,7 @@ enum TrustedAction {
     Grant { device_id: String, grants: String },
 }
 
+#[cfg(windows)]
 #[derive(Subcommand)]
 enum ServerAction {
     /// 保存服务器地址（可选固定证书指纹或导入自定义 CA）
@@ -607,6 +906,7 @@ enum ServerAction {
     Probe { address: String },
 }
 
+#[cfg(windows)]
 fn main() -> Result<()> {
     // The profile selects every per-user directory, credential and named object,
     // so resolve it from the raw arguments before bootstrap, clap or logging run.
@@ -1200,6 +1500,7 @@ fn main() -> Result<()> {
     result
 }
 
+#[cfg(windows)]
 fn attach_parent_console() {
     use windows::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
 
@@ -1209,6 +1510,7 @@ fn attach_parent_console() {
     let _ = unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
 }
 
+#[cfg(windows)]
 #[cfg(feature = "controller")]
 async fn connect_device(
     device: Option<String>,
@@ -1223,6 +1525,7 @@ async fn connect_device(
     .await
 }
 
+#[cfg(windows)]
 async fn print_devices() -> Result<()> {
     let client = AuthenticatedClient::from_saved_session()?;
     let devices = client.list_devices().await;
@@ -1259,6 +1562,7 @@ async fn print_devices() -> Result<()> {
     Ok(())
 }
 
+#[cfg(windows)]
 fn print_device(index: Option<usize>, device: &api::DeviceInfo) {
     let prefix = index.map_or_else(|| "  ".to_owned(), |value| format!("  [{value}] "));
     println!(
@@ -1276,7 +1580,7 @@ fn print_device(index: Option<usize>, device: &api::DeviceInfo) {
     );
 }
 
-#[cfg(test)]
+#[cfg(all(windows, test))]
 mod tests {
     use super::*;
 

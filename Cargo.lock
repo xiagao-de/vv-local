@@ -1633,6 +1633,7 @@ dependencies = [
  "image",
  "keyring",
  "keyring-core",
+ "libc",
  "libloading",
  "memmap2",
  "nnnoiseless",

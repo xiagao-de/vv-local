@@ -1,7 +1,7 @@
-//! Farwing Client: self-hosted remote desktop and streaming, Windows application composition.
+//! Farwing Client: self-hosted remote desktop and streaming.
 
-#[cfg(not(windows))]
-compile_error!("Farwing currently supports Windows only");
+#[cfg(not(any(windows, target_os = "macos")))]
+compile_error!("Farwing currently supports Windows and macOS only");
 
 pub mod product;
 
@@ -25,6 +25,7 @@ const fn starts_with(text: &str, prefix: &str) -> bool {
 }
 
 pub mod account;
+#[cfg(windows)]
 pub mod application;
 pub mod diagnostics;
 pub mod features;
@@ -35,9 +36,12 @@ pub mod session;
 pub(crate) mod storage;
 pub mod transport;
 
-#[cfg(feature = "plugins")]
+#[cfg(all(windows, feature = "plugins"))]
 pub mod plugins;
 #[cfg(feature = "controller")]
-mod ui;
+pub(crate) mod ui;
 
-mod platform;
+pub(crate) mod platform;
+
+#[cfg(target_os = "macos")]
+pub mod macos_cli;
