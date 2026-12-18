@@ -27,7 +27,9 @@ impl Encoder {
             height: size.1,
             format: format.software(),
             fps: rate.fps,
-            bitrate: rate.target,
+            bitrate: rate
+                .target
+                .clamp(rate.fps.max(1), farwing_codec::encoder::MAXIMUM_BITRATE),
         })?;
         let mut desc = D3D11_TEXTURE2D_DESC {
             Width: size.0,
@@ -69,7 +71,11 @@ impl Encoder {
         let Some(update) = self.frame_rate.decide(rate) else {
             return Ok(false);
         };
-        self.core.configure(update.rate.fps, update.rate.target)?;
+        let target = update
+            .rate
+            .target
+            .clamp(update.rate.fps.max(1), farwing_codec::encoder::MAXIMUM_BITRATE);
+        self.core.configure(update.rate.fps, target)?;
         let key = self.rate.tier != rate.tier;
         self.rate = rate;
         self.frame_rate.commit(update);

@@ -978,14 +978,12 @@ impl Encoder {
                     accepted = true;
                     break;
                 }
-                if (status as u32) <= 44 && (0x100000002042u64 >> status as u32) & 1 != 0 {
+                if status != a::AMF_RESULT_AMF_INPUT_FULL && status != a::AMF_RESULT_AMF_REPEAT {
                     check(status, "SubmitInput")?;
                 }
                 super::encoder::retry_pause(attempt);
             }
-            if !accepted {
-                return Ok(Vec::new());
-            }
+            ensure!(accepted, "AMF提交输入超过500次尝试");
             self.pending = Some((surface, keyframe, control));
         }
         self.output(cancel)

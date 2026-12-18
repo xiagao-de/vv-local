@@ -19,6 +19,9 @@ enum Engine {
     Compute {
         shader: ID3D11ComputeShader,
         views: Vec<Option<ID3D11UnorderedAccessView>>,
+        /// Pixel span per thread group: 16 for 2x2-quad planar 4:2:0 shaders,
+        /// 8 for per-pixel 4:4:4 shaders.
+        dispatch_step: u32,
     },
     Pixel {
         vertex: ID3D11VertexShader,
@@ -177,6 +180,7 @@ impl Conversion {
                     Engine::Compute {
                         shader: compute.context(t().system.gpu_create_color_converter)?,
                         views,
+                        dispatch_step: if format.chroma == 1 { 16 } else { 8 },
                     },
                 ))
             })();
@@ -319,6 +323,7 @@ impl Conversion {
                 engine: Engine::Compute {
                     shader: shader.context(t().system.gpu_create_444_10bit_converter)?,
                     views: vec![view],
+                    dispatch_step: 8,
                 },
                 output,
                 size,
@@ -353,7 +358,11 @@ impl Conversion {
                 Some(view)
             };
             match &self.engine {
-                Engine::Compute { shader, views } => {
+                Engine::Compute {
+                    shader,
+                    views,
+                    dispatch_step,
+                } => {
                     self.context.CSSetShader(shader, None);
                     self.context.CSSetShaderResources(0, Some(&[view]));
                     self.context.CSSetUnorderedAccessViews(
@@ -362,8 +371,11 @@ impl Conversion {
                         Some(views.as_ptr()),
                         None,
                     );
-                    self.context
-                        .Dispatch(self.size.0.div_ceil(8), self.size.1.div_ceil(8), 1);
+                    self.context.Dispatch(
+                        self.size.0.div_ceil(*dispatch_step),
+                        self.size.1.div_ceil(*dispatch_step),
+                        1,
+                    );
                     self.context.CSSetShaderResources(0, Some(&[None]));
                     let empty = [None, None];
                     self.context.CSSetUnorderedAccessViews(

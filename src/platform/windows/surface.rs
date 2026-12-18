@@ -25,6 +25,7 @@ pub(crate) struct D3D11SurfaceWriter {
 
 pub(crate) struct D3D11Surface {
     _frame: Option<WindowsGpuVideoFrame>,
+    _pool_lease: Option<PooledTextureLease>,
     visible_origin: (u32, u32),
     texture: ID3D11Texture2D,
     subresource: u32,
@@ -35,11 +36,53 @@ pub(crate) struct D3D11Surface {
     shared: Arc<D3D11Shared>,
 }
 
+struct CpuTexturePool {
+    key: (u32, u32, DXGI_FORMAT),
+    idle: Vec<ID3D11Texture2D>,
+}
+
+struct PooledTextureLease {
+    key: (u32, u32, DXGI_FORMAT),
+    texture: Option<ID3D11Texture2D>,
+    shared: Arc<D3D11Shared>,
+}
+
+impl Drop for PooledTextureLease {
+    fn drop(&mut self) {
+        if let Some(texture) = self.texture.take() {
+            let mut pool = self
+                .shared
+                .upload_pool
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(current) = pool.as_mut()
+                && current.key == self.key
+                && current.idle.len() < 4
+            {
+                current.idle.push(texture);
+            }
+        }
+    }
+}
+
+struct StagingRing {
+    key: (u32, u32, windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT),
+    slots: [ID3D11Texture2D; 3],
+    next: usize,
+}
+
 struct D3D11Shared {
     adapter: u64,
     device: ID3D11Device,
     context: ID3D11DeviceContext,
     reported_format: Mutex<Option<windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT>>,
+    /// 3-slot round-robin CPU-writable staging ring for `upload_planes` so
+    /// `Map(D3D11_MAP_WRITE)` does not stall waiting on the previous frame's GPU
+    /// `CopyResource` to retire.
+    upload_staging: Mutex<Option<StagingRing>>,
+    /// Small reusable GPU texture pool for software-decoded frames (prevents
+    /// per-frame `CreateTexture2D` churn and 32-slot SRV VRAM pinning).
+    upload_pool: Mutex<Option<CpuTexturePool>>,
 }
 
 pub(crate) fn acquire_texture_sync(sync: &IDXGIKeyedMutex, timeout_ms: u32) -> Result<()> {
@@ -243,6 +286,8 @@ impl D3D11SurfaceWriter {
                 device,
                 context,
                 reported_format: Mutex::new(None),
+                upload_staging: Mutex::new(None),
+                upload_pool: Mutex::new(None),
             }),
         })
     }
@@ -336,28 +381,155 @@ impl D3D11SurfaceWriter {
             BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
             ..Default::default()
         };
-        let input = D3D11_SUBRESOURCE_DATA {
-            pSysMem: frame.data.as_ptr().cast(),
-            SysMemPitch: pitch,
-            SysMemSlicePitch: 0,
+        let key = (desc.Width, desc.Height, desc.Format);
+        let pooled = {
+            let mut pool = self
+                .shared
+                .upload_pool
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            match pool.as_mut() {
+                Some(current) if current.key == key => current.idle.pop(),
+                _ => {
+                    *pool = Some(CpuTexturePool {
+                        key,
+                        idle: Vec::with_capacity(4),
+                    });
+                    None
+                }
+            }
         };
-        let mut texture = None;
-        unsafe {
-            self.shared
-                .device
-                .CreateTexture2D(&desc, Some(&input), Some(&mut texture))
-        }
-        .context("upload software decoded video")?;
+        let texture = if planar {
+            // Initial data for planar formats is driver dependent: AMD
+            // integrated graphics create the texture and leave it zeroed, which
+            // presents as a green picture. Mapped rows have one layout everywhere.
+            self.upload_planes(&desc, pooled, &frame.data, pitch as usize)?
+        } else if let Some(texture) = pooled {
+            unsafe {
+                self.shared.context.UpdateSubresource(
+                    &texture,
+                    0,
+                    None,
+                    frame.data.as_ptr().cast(),
+                    pitch,
+                    0,
+                );
+            }
+            texture
+        } else {
+            let input = D3D11_SUBRESOURCE_DATA {
+                pSysMem: frame.data.as_ptr().cast(),
+                SysMemPitch: pitch,
+                SysMemSlicePitch: 0,
+            };
+            let mut texture = None;
+            unsafe {
+                self.shared
+                    .device
+                    .CreateTexture2D(&desc, Some(&input), Some(&mut texture))
+            }
+            .context("upload software decoded video")?;
+            texture.context("missing uploaded video texture")?
+        };
+        let lease = PooledTextureLease {
+            key,
+            texture: Some(texture.clone()),
+            shared: Arc::clone(&self.shared),
+        };
         Ok(D3D11Surface {
-            texture: texture.context("missing uploaded video texture")?,
+            texture,
             subresource: 0,
             desc,
             pixel_format: format,
             shared_handle: None,
             _frame: None,
+            _pool_lease: Some(lease),
             visible_origin: (0, 0),
             shared: Arc::clone(&self.shared),
         })
+    }
+
+    /// Fills a planar texture through a mapped staging copy. `data` holds the
+    /// luma rows followed by the chroma rows, all `pitch` bytes long.
+    fn upload_planes(
+        &self,
+        desc: &D3D11_TEXTURE2D_DESC,
+        pooled: Option<ID3D11Texture2D>,
+        data: &[u8],
+        pitch: usize,
+    ) -> Result<ID3D11Texture2D> {
+        use windows::Win32::Graphics::Direct3D11::{
+            D3D11_CPU_ACCESS_WRITE, D3D11_MAP_WRITE, D3D11_MAPPED_SUBRESOURCE, D3D11_USAGE_STAGING,
+        };
+        let (device, context) = (&self.shared.device, &self.shared.context);
+        let texture = match pooled {
+            Some(texture) => texture,
+            None => {
+                let mut texture = None;
+                unsafe { device.CreateTexture2D(desc, None, Some(&mut texture)) }
+                    .context("create software decoded video texture")?;
+                texture.context("missing uploaded video texture")?
+            }
+        };
+        // Round-robin 3-slot staging ring per device; avoids GPU-read stalls on Map(WRITE).
+        let mut cached = self
+            .shared
+            .upload_staging
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let key = (desc.Width, desc.Height, desc.Format);
+        let reusable = cached.as_ref().is_some_and(|ring| ring.key == key);
+        if !reusable {
+            let staging_desc = D3D11_TEXTURE2D_DESC {
+                Usage: D3D11_USAGE_STAGING,
+                BindFlags: 0,
+                CPUAccessFlags: D3D11_CPU_ACCESS_WRITE.0 as u32,
+                ..*desc
+            };
+            let mut created = Vec::with_capacity(3);
+            for _ in 0..3 {
+                let mut staging = None;
+                unsafe { device.CreateTexture2D(&staging_desc, None, Some(&mut staging)) }
+                    .context("create software video staging texture")?;
+                created.push(staging.context("missing software video staging texture")?);
+            }
+            let slots: [ID3D11Texture2D; 3] = created
+                .try_into()
+                .expect("created exactly 3 staging ring textures");
+            *cached = Some(StagingRing {
+                key,
+                slots,
+                next: 0,
+            });
+        }
+        let ring = cached
+            .as_mut()
+            .context("missing software video staging ring")?;
+        let slot = ring.next;
+        ring.next = (ring.next + 1) % ring.slots.len();
+        let staging = &ring.slots[slot];
+        let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+        unsafe { context.Map(staging, 0, D3D11_MAP_WRITE, 0, Some(&mut mapped)) }
+            .context("map software video staging texture")?;
+        let row_pitch = mapped.RowPitch as usize;
+        let valid = !mapped.pData.is_null() && row_pitch >= pitch;
+        if valid {
+            let target = mapped.pData.cast::<u8>();
+            for (row, source) in data.chunks_exact(pitch).enumerate() {
+                // The chroma plane follows the luma plane at the mapped stride.
+                unsafe {
+                    std::ptr::copy_nonoverlapping(
+                        source.as_ptr(),
+                        target.add(row * row_pitch),
+                        pitch,
+                    )
+                };
+            }
+        }
+        unsafe { context.Unmap(staging, 0) };
+        anyhow::ensure!(valid, "invalid software video staging stride");
+        unsafe { context.CopyResource(&texture, staging) };
+        Ok(texture)
     }
 
     pub(crate) fn wrap_decoded_surface(&self, frame: WindowsGpuVideoFrame) -> Result<D3D11Surface> {
@@ -418,6 +590,7 @@ impl D3D11SurfaceWriter {
             shared_handle,
             visible_origin: (frame.visible_x(), frame.visible_y()),
             _frame: Some(frame),
+            _pool_lease: None,
             shared: Arc::clone(&self.shared),
         })
     }

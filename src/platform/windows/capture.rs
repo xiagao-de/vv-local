@@ -5,7 +5,10 @@ use windows::{
     Win32::{
         Foundation::HMODULE,
         Graphics::{
-            Direct3D::{D3D_DRIVER_TYPE_UNKNOWN, D3D_DRIVER_TYPE_WARP, D3D_FEATURE_LEVEL_11_0},
+            Direct3D::{
+                D3D_DRIVER_TYPE_UNKNOWN, D3D_DRIVER_TYPE_WARP, D3D_FEATURE_LEVEL_11_0,
+                D3D_FEATURE_LEVEL_11_1,
+            },
             Direct3D11::*,
             Dxgi::{Common::*, *},
             Gdi::{
@@ -244,70 +247,78 @@ fn new_device(luid: u64) -> Result<(ID3D11Device, ID3D11DeviceContext)> {
     }
 }
 
-/// Create a D3D11 device on `adapter`, falling back when the driver does not
-/// expose D3D11 video interfaces (for example Microsoft Basic Display Adapter
-/// or virtual GPUs on headless/cloud VMs) and optionally to WARP for GDI +
-/// software encoding.
+/// Create a D3D11 device on `adapter` using a 3-tier hardware fallback
+/// (`DISABLE_GPU_TIMEOUT` + FL 11_1/11_0 -> `VIDEO_SUPPORT` -> `BGRA_SUPPORT`),
+/// falling back to WARP for GDI + software encoding when `allow_warp` is true.
 pub(super) fn create_d3d11_device(
     adapter: &IDXGIAdapter1,
     allow_warp: bool,
 ) -> Result<(ID3D11Device, ID3D11DeviceContext)> {
     unsafe {
-        let levels = [D3D_FEATURE_LEVEL_11_0];
-        let mut device = None;
-        let mut context = None;
-        let with_video = D3D11CreateDevice(
-            adapter,
-            D3D_DRIVER_TYPE_UNKNOWN,
-            HMODULE::default(),
-            D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
-            Some(&levels),
-            D3D11_SDK_VERSION,
-            Some(&mut device),
-            None,
-            Some(&mut context),
-        );
-        if let Err(video_err) = with_video {
-            tracing::info!(
-                error = %video_err,
-                "D3D11 video support unavailable on adapter; retrying without VIDEO_SUPPORT"
-            );
-            device = None;
-            context = None;
-            let without_video = D3D11CreateDevice(
+        let levels = [D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0];
+        let attempts = [
+            (
+                D3D11_CREATE_DEVICE_BGRA_SUPPORT
+                    | D3D11_CREATE_DEVICE_VIDEO_SUPPORT
+                    | D3D11_CREATE_DEVICE_DISABLE_GPU_TIMEOUT,
+                levels.as_slice(),
+            ),
+            (
+                D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
+                levels.as_slice(),
+            ),
+            (D3D11_CREATE_DEVICE_BGRA_SUPPORT, &levels[1..]),
+        ];
+        let mut last_error = None;
+        for (flags, attempt_levels) in attempts {
+            let (mut device, mut context) = (None, None);
+            match D3D11CreateDevice(
                 adapter,
                 D3D_DRIVER_TYPE_UNKNOWN,
                 HMODULE::default(),
-                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-                Some(&levels),
+                flags,
+                Some(attempt_levels),
                 D3D11_SDK_VERSION,
                 Some(&mut device),
                 None,
                 Some(&mut context),
-            );
-            if let Err(adapter_err) = without_video {
-                if !allow_warp {
-                    return Err(adapter_err.into());
+            ) {
+                Ok(()) => {
+                    if let (Some(device), Some(context)) = (device, context) {
+                        return Ok((device, context));
+                    }
                 }
-                tracing::info!(
-                    error = %adapter_err,
-                    "adapter D3D11 device unavailable; falling back to WARP"
-                );
-                device = None;
-                context = None;
-                D3D11CreateDevice(
-                    None,
-                    D3D_DRIVER_TYPE_WARP,
-                    HMODULE::default(),
-                    D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-                    Some(&levels),
-                    D3D11_SDK_VERSION,
-                    Some(&mut device),
-                    None,
-                    Some(&mut context),
-                )?;
+                Err(error) => {
+                    tracing::debug!(
+                        ?flags,
+                        %error,
+                        "D3D11CreateDevice attempt failed; trying next fallback"
+                    );
+                    last_error = Some(error);
+                }
             }
         }
+        if !allow_warp {
+            return Err(last_error
+                .map(anyhow::Error::from)
+                .unwrap_or_else(|| anyhow::anyhow!("{}", t().system.capture_create_device_failed)));
+        }
+        tracing::info!(
+            error = ?last_error,
+            "adapter D3D11 device unavailable; falling back to WARP"
+        );
+        let (mut device, mut context) = (None, None);
+        D3D11CreateDevice(
+            None,
+            D3D_DRIVER_TYPE_WARP,
+            HMODULE::default(),
+            D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+            Some(&levels[1..]),
+            D3D11_SDK_VERSION,
+            Some(&mut device),
+            None,
+            Some(&mut context),
+        )?;
         Ok((
             device.context(t().system.capture_create_device_failed)?,
             context.context(t().system.capture_create_context_failed)?,
