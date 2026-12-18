@@ -1,11 +1,12 @@
 use super::*;
 use crate::i18n::t;
+#[cfg(windows)]
 use crate::account::client::AuthenticatedClient;
+#[cfg(windows)]
 use crate::session::controller::ControllerConnection;
 use anyhow::{Context, Result, ensure};
 use std::{
     collections::{HashMap, HashSet},
-    path::PathBuf,
     sync::{Arc, Weak},
 };
 use tokio::sync::mpsc;
@@ -15,12 +16,13 @@ use storage::Store;
 pub(crate) use farwing_client_core::features::file_transfer::state::{
     Command, Direction, Record, Snapshot, TaskState, join_remote,
 };
-#[cfg(feature = "desktop")]
+#[cfg(any(feature = "desktop", target_os = "macos"))]
 pub(crate) use farwing_client_core::features::file_transfer::state::Listing;
 
 struct Service {
     state: Arc<Mutex<Snapshot>>,
     commands: mpsc::Sender<Command>,
+    #[cfg(windows)]
     stop: CancellationToken,
     windows: tokio::sync::watch::Sender<usize>,
 }
@@ -88,6 +90,7 @@ impl Repository {
         lock(&self.records).iter().find(|r| r.key == key).cloned()
     }
 }
+#[cfg(windows)]
 fn jobs() -> &'static Mutex<Vec<(CancellationToken, CancellationToken)>> {
     static V: std::sync::OnceLock<Mutex<Vec<(CancellationToken, CancellationToken)>>> =
         std::sync::OnceLock::new();
@@ -105,11 +108,13 @@ fn service_gate(key: String) -> Arc<tokio::sync::Mutex<()>> {
     gates.insert(key, Arc::downgrade(&gate));
     gate
 }
+#[cfg(windows)]
 fn services() -> &'static Mutex<HashMap<String, Arc<Service>>> {
     static SERVICES: std::sync::OnceLock<Mutex<HashMap<String, Arc<Service>>>> =
         std::sync::OnceLock::new();
     SERVICES.get_or_init(Mutex::default)
 }
+#[cfg(windows)]
 pub(crate) fn is_transferring(controller: &str, target: &str) -> bool {
     let service = lock(services())
         .get(&format!("{controller}:{target}"))
@@ -126,6 +131,7 @@ pub(crate) fn is_transferring(controller: &str, target: &str) -> bool {
         .any(|record| matches!(record.state, TaskState::Queued | TaskState::Running))
 }
 
+#[cfg(windows)]
 pub(crate) async fn shutdown_all() {
     let tasks = std::mem::take(&mut *lock(jobs()));
     for (stop, _) in &tasks {
@@ -136,6 +142,7 @@ pub(crate) async fn shutdown_all() {
         done.cancelled().await;
     }
 }
+#[cfg(windows)]
 pub(crate) fn start(
     client: Arc<AuthenticatedClient>,
     device: crate::account::api::DeviceInfo,
@@ -194,6 +201,7 @@ pub(crate) fn start(
     handle
 }
 
+#[cfg(windows)]
 async fn connect(
     client: &AuthenticatedClient,
     device: &crate::account::api::DeviceInfo,
@@ -213,17 +221,44 @@ async fn connect(
     let policy = client.feature_catalog().policy_for(d);
     ControllerConnection::connect_files(client, d, policy, options, stop).await
 }
+#[cfg(target_os = "macos")]
+pub(crate) fn on_transport(
+    transport: Arc<Transport>,
+    host: String,
+    stop: CancellationToken,
+) -> (Handle, tokio::task::JoinHandle<()>) {
+    let state = Arc::new(Mutex::new(Snapshot::default()));
+    let (commands, rx) = mpsc::channel(64);
+    let (windows, window_rx) = tokio::sync::watch::channel(0);
+    let handle = Handle::attach(Arc::new(Service { state: state.clone(), commands, windows }));
+    let task = tokio::spawn(async move {
+        if let Err(error) = run(transport, host, state.clone(), rx, window_rx, stop).await {
+            lock(&state).error = Some(format!("{error:#}"));
+        }
+        lock(&state).connected = false;
+    });
+    (handle, task)
+}
+
 async fn run(
-    client: Arc<AuthenticatedClient>,
-    device: crate::account::api::DeviceInfo,
-    options: crate::media::ConnectionMediaOptions,
+    #[cfg(windows)] client: Arc<AuthenticatedClient>,
+    #[cfg(windows)] device: crate::account::api::DeviceInfo,
+    #[cfg(windows)] options: crate::media::ConnectionMediaOptions,
+    #[cfg(target_os = "macos")] transport: Arc<Transport>,
+    #[cfg(target_os = "macos")] host: String,
     state: Arc<Mutex<Snapshot>>,
     mut commands: mpsc::Receiver<Command>,
     mut windows: tokio::sync::watch::Receiver<usize>,
     stop: CancellationToken,
 ) -> Result<()> {
+    #[cfg(target_os = "macos")]
+    let gate = service_gate(format!("direct:{host}"));
+    #[cfg(windows)]
     let gate = service_gate(format!("{}:{}", client.device_id(), device.device_id));
     let _owner = tokio::select! {biased;_=stop.cancelled()=>return Ok(()),g=gate.lock()=>g};
+    #[cfg(target_os = "macos")]
+    let store = Store::new("direct", &host)?;
+    #[cfg(windows)]
     let store = client.file_transfer_store(&device.device_id)?;
     let mut records = store.load()?;
     for r in &mut records {
@@ -250,6 +285,15 @@ async fn run(
     let mut local_query = stop.child_token();
     loop {
         let visible = *windows.borrow_and_update() > 0;
+        #[cfg(target_os = "macos")]
+        if wire.is_none() && transport.allowed() && transport.supported() {
+            wire = Some(transport.clone());
+            let mut snapshot = lock(&state);
+            snapshot.connected = true;
+            snapshot.connection_generation += 1;
+            snapshot.error = None;
+        }
+        #[cfg(windows)]
         if visible && !had_window && wire.is_none() {
             connecting = true;
         }
@@ -269,6 +313,7 @@ async fn run(
         {
             connecting = false;
         }
+        #[cfg(windows)]
         if connecting && !stop.is_cancelled() {
             {
                 let mut s = lock(&state);
@@ -319,7 +364,7 @@ async fn run(
             lock(&state).connecting = false;
             connecting = cancelled && *windows.borrow() > 0 && !stop.is_cancelled();
         }
-        if wire.as_ref().is_some_and(|w| !w.allowed()) {
+        if wire.as_ref().is_some_and(|w| !w.allowed() || (cfg!(target_os = "macos") && !w.supported())) {
             for (c, _) in running.values() {
                 c.cancel();
             }
@@ -738,7 +783,10 @@ async fn manage(c: Command, wire: Option<Arc<Transport>>, stop: CancellationToke
         };
     }
     tokio::task::spawn_blocking(move || -> Result<()> {
-        let p = PathBuf::from(path);
+        #[cfg(not(windows))]
+        let p = storage::local_path(&path)?;
+        #[cfg(windows)]
+        let p = std::path::PathBuf::from(path);
         let parent = storage::canonical_dir(if kind == 0 {
             &p
         } else {
@@ -753,11 +801,15 @@ async fn manage(c: Command, wire: Option<Arc<Transport>>, stop: CancellationToke
                     .context(t().features.transfer_file_name_invalid)?,
             )?
         };
+        #[cfg(not(windows))]
+        ensure!(relative.components().count() == 1, "{}", t().features.transfer_name_has_path);
         let _locks = storage::parents(&parent, &relative, false)?;
         let target = parent.join(&relative);
         match kind {
             0 => std::fs::create_dir(target)?,
             1 => {
+                #[cfg(not(windows))]
+                storage::local_path(parent.join(&name).to_str().context(t().features.transfer_file_path_invalid)?)?;
                 ensure!(!parent.join(&name).exists(), "{}", t().features.transfer_name_exists);
                 std::fs::rename(target, parent.join(name))?;
             }

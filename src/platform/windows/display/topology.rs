@@ -7,7 +7,7 @@ use std::mem::size_of;
 use windows::{
     Win32::{
         Devices::Display::*,
-        Foundation::{ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS, LUID},
+        Foundation::{ERROR_GEN_FAILURE, ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS, LUID},
         Graphics::Gdi::*,
     },
     core::PCWSTR,
@@ -23,6 +23,26 @@ impl std::fmt::Display for ModeTestRejected {
     }
 }
 impl std::error::Error for ModeTestRejected {}
+
+/// Typed Win32 status from DisplayConfig queries so headless/monitor-off
+/// callers can recognize `ERROR_GEN_FAILURE` (31) without string matching.
+#[derive(Debug)]
+pub(crate) struct QueryFailed {
+    message: String,
+    code: u32,
+}
+impl std::fmt::Display for QueryFailed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+impl std::error::Error for QueryFailed {}
+
+pub(crate) fn is_gen_failure(error: &anyhow::Error) -> bool {
+    error
+        .downcast_ref::<QueryFailed>()
+        .is_some_and(|e| e.code == ERROR_GEN_FAILURE.0)
+}
 
 pub(crate) const DPI_VALUES: [u32; 12] =
     [100, 125, 150, 175, 200, 225, 250, 300, 350, 400, 450, 500];
@@ -282,6 +302,55 @@ impl Topology {
         }
         Ok(result)
     }
+    pub(crate) fn empty() -> Self {
+        Self {
+            paths: Vec::new(),
+            modes: Vec::new(),
+        }
+    }
+
+    /// Queries active display paths, treating `ERROR_GEN_FAILURE` (31) as an
+    /// empty active topology when Windows has no active available display path
+    /// (for example, immediately after a DisplayPort monitor powers off).
+    pub(crate) fn query_active_or_empty() -> Result<Self> {
+        let mut last_error = None;
+        for attempt in 0..3 {
+            match Self::query(true) {
+                Ok(topology) => return Ok(topology),
+                Err(error) if is_gen_failure(&error) => {
+                    last_error = Some(error);
+                    if attempt < 2 {
+                        std::thread::sleep(std::time::Duration::from_millis(80));
+                    }
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        match Self::query(false) {
+            Ok(all) => {
+                let has_active_available = all.paths.iter().any(|path| {
+                    (path.flags & DISPLAYCONFIG_PATH_ACTIVE) != 0
+                        && path.targetInfo.targetAvailable.as_bool()
+                });
+                if has_active_available {
+                    return Err(last_error.unwrap());
+                }
+                tracing::info!(
+                    all_paths = all.paths.len(),
+                    "QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS) returned ERROR_GEN_FAILURE (31) with no active available paths; treating active topology as empty"
+                );
+                Ok(Self::empty())
+            }
+            Err(all_error) if is_gen_failure(&all_error) => {
+                tracing::info!(
+                    "QueryDisplayConfig returned ERROR_GEN_FAILURE (31) for both active and all paths; treating active topology as empty"
+                );
+                Ok(Self::empty())
+            }
+            Err(_) => Err(last_error.unwrap()),
+        }
+    }
+
     pub(crate) fn query(active_only: bool) -> Result<Self> {
         let flags = if active_only {
             QDC_ONLY_ACTIVE_PATHS
@@ -291,16 +360,21 @@ impl Topology {
         for _ in 0..3 {
             let (mut paths, mut modes) = (0, 0);
             let status = unsafe { GetDisplayConfigBufferSizes(flags, &mut paths, &mut modes) };
-            ensure!(
-                status == ERROR_SUCCESS,
-                "{}",
-                (t().system.display_topology_size_failed)(&status.0.to_string())
-            );
+            if status != ERROR_SUCCESS {
+                return Err(QueryFailed {
+                    message: (t().system.display_topology_size_failed)(&status.0.to_string()),
+                    code: status.0,
+                }
+                .into());
+            }
             ensure!(
                 paths <= 4096 && modes <= 16384,
                 "{}",
                 t().system.display_topology_too_large
             );
+            if paths == 0 && modes == 0 {
+                return Ok(Self::empty());
+            }
             let mut result = Self {
                 paths: vec![DISPLAYCONFIG_PATH_INFO::default(); paths as usize],
                 modes: vec![DISPLAYCONFIG_MODE_INFO::default(); modes as usize],
@@ -319,11 +393,13 @@ impl Topology {
                 continue;
             }
             ensure!(status != windows::Win32::Foundation::ERROR_ACCESS_DENIED, "{}", t().system.display_desktop_unavailable);
-            ensure!(
-                status == ERROR_SUCCESS,
-                "{}",
-                (t().system.display_topology_failed)(&status.0.to_string())
-            );
+            if status != ERROR_SUCCESS {
+                return Err(QueryFailed {
+                    message: (t().system.display_topology_failed)(&status.0.to_string()),
+                    code: status.0,
+                }
+                .into());
+            }
             result.paths.truncate(paths as usize);
             result.modes.truncate(modes as usize);
             return Ok(result);
@@ -591,7 +667,7 @@ impl SavedTopology {
             t().system.display_layout_invalid
         );
         let inventory = Topology::query(false)?;
-        let current = Topology::query(true)?;
+        let current = Topology::query_active_or_empty()?;
         let mut candidates = Vec::new();
         for path in current.paths.iter().copied().chain(inventory.paths) {
             if path.targetInfo.targetAvailable.as_bool() {
@@ -1122,5 +1198,29 @@ mod tests {
             15
         );
         assert_eq!(reads, 4);
+    }
+
+    #[test]
+    fn gen_failure_matches_query_and_buffer_size_errors() {
+        let query_err: anyhow::Error = super::QueryFailed {
+            message: "query failed: 31".into(),
+            code: super::ERROR_GEN_FAILURE.0,
+        }
+        .into();
+        assert!(super::is_gen_failure(&query_err));
+
+        let denied_err: anyhow::Error = super::QueryFailed {
+            message: "query failed: 5".into(),
+            code: 5,
+        }
+        .into();
+        assert!(!super::is_gen_failure(&denied_err));
+    }
+
+    #[test]
+    fn empty_topology_has_empty_snapshot_and_metadata() {
+        let empty = super::Topology::empty();
+        assert!(empty.snapshot().unwrap().targets.is_empty());
+        assert!(empty.metadata().unwrap().is_empty());
     }
 }

@@ -26,7 +26,7 @@ use webrtc::{
 };
 
 pub(crate) struct Peer {
-    activity: Option<crate::platform::windows::host_service::activity::Work>,
+    activity: Option<crate::platform::activity::Work>,
     core: ConnectionCore,
     pub candidates: mpsc::UnboundedReceiver<RTCIceCandidateInit>,
     cancel: CancellationToken,
@@ -470,11 +470,18 @@ impl Peer {
                     &pair.remote.address,
                 );
                 let mtu = path_mtu(route, || {
-                    pair.local
-                        .address
-                        .parse()
-                        .ok()
-                        .and_then(crate::platform::windows::interface_mtu::interface_mtu)
+                    #[cfg(windows)]
+                    {
+                        pair.local
+                            .address
+                            .parse()
+                            .ok()
+                            .and_then(crate::platform::windows::interface_mtu::interface_mtu)
+                    }
+                    #[cfg(not(windows))]
+                    {
+                        None
+                    }
                 });
                 tracing::info!(local_type=?pair.local.typ, remote_type=?pair.remote.typ,
                     local_relay_protocol=%pair.local.relay_protocol,
@@ -688,7 +695,7 @@ impl Peer {
             None,
         );
         let capture_audio = audio.clone();
-        let activity = crate::platform::windows::host_service::activity::Work::new();
+        let activity = crate::platform::activity::Work::new();
         stream_tasks.push(tokio::spawn(async move {
             if let Err(error) = tokio::task::spawn_blocking(move || {
                 let _activity = activity;
@@ -717,6 +724,7 @@ impl Peer {
             tokio::select! { _=feedback_cancel.cancelled()=>{}, _=feedback_audio.transmitter().rtp.feedback(audio_sender)=>{} }
         }));
         let peer_transport = transport.clone();
+        #[cfg(windows)]
         if crate::platform::windows::host_service::resident::is_owner() {
             let user_cancel = cancel.clone();
             let user_lease = handle.clone();
@@ -746,7 +754,7 @@ impl Peer {
         }
         construction.disarm();
         Ok(Self {
-            activity: Some(crate::platform::windows::host_service::activity::Work::new()),
+            activity: Some(crate::platform::activity::Work::new()),
             core,
             candidates,
             cancel,

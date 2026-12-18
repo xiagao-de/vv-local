@@ -1,9 +1,15 @@
 //! Authenticated controlled-session input ownership.
 use crate::i18n::t;
 mod backend;
+#[cfg(windows)]
 pub(crate) mod broker;
+#[cfg(windows)]
+mod engine;
+#[cfg(target_os = "macos")]
+#[path = "engine_macos.rs"]
 mod engine;
 mod locks;
+#[cfg(windows)]
 mod pointers;
 pub(crate) mod wire;
 
@@ -68,7 +74,13 @@ impl Envelope {
                 *y = *ny;
                 true
             }
-            (wire::Event::Heartbeat, wire::Event::Heartbeat) => true,
+            (wire::Event::Heartbeat(cur), wire::Event::Heartbeat(newer)) => {
+                // Always retain the newest authoritative snapshot.
+                if newer.is_some() || cur.is_none() {
+                    *cur = newer.clone();
+                }
+                true
+            }
             // Preserve relative acceleration, drawing/contact paths and every
             // button/key boundary. Never merge across another event.
             _ => false,
@@ -615,8 +627,8 @@ impl Worker {
         {
             return;
         }
-        // Heartbeats only keep held keys of the session already in control.
-        let heartbeat = events.iter().all(|e| matches!(e, wire::Event::Heartbeat));
+        // Heartbeats only keep/reconcile held state of the session already in control.
+        let heartbeat = events.iter().all(|e| matches!(e, wire::Event::Heartbeat(_)));
         if heartbeat && hub.owner != Some(self.id) {
             return;
         }

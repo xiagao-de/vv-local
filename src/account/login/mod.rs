@@ -21,7 +21,9 @@ pub async fn interactive_login(
 ) -> Result<LoginOutcome> {
     if let Some(address) = server {
         let config = ServerConfig::new(&address, None, None)?;
-        config.save()?;
+        if let Some(warning) = crate::account::server::save_checked(&config).await? {
+            println!("{warning}");
+        }
         println!("服务器已设置为 {}", config.origin());
     }
     let server = ServerConfig::require()?;

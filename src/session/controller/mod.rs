@@ -49,6 +49,8 @@ pub(crate) fn gui_connection_activity(
 }
 mod assist;
 mod channels;
+#[cfg(target_os = "macos")]
+pub(crate) use channels::connect as connect_peer;
 mod forwarding;
 pub(crate) mod direct;
 mod record;
@@ -107,7 +109,9 @@ async fn local_wake_requires_server_confirmation_and_preserves_the_receipt_on_fa
 }
 
 pub(crate) async fn shutdown_services() {
+    #[cfg(windows)]
     crate::features::port_mapping::service::shutdown_all().await;
+    #[cfg(windows)]
     crate::features::file_transfer::service::shutdown_all().await;
     crate::diagnostics::remote::service::shutdown_all().await;
     SESSIONS.shutdown_all().await;
@@ -539,7 +543,10 @@ impl ControllerConnection {
         );
         let handshake = async {
             tracing::debug!(?profile, "starting session handshake");
+            #[cfg(windows)]
             let decoders = crate::media::decoder::detect_native_decoder_support(profile)?;
+            #[cfg(target_os = "macos")]
+            let decoders = crate::platform::macos::decoder::detect_macos_decoder_support(profile);
             tracing::info!(?decoders, "offering native decoders");
             let start = crate::session::negotiation::build_session_start(
                 &local.identity.device_id,

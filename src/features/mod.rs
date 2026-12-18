@@ -1,10 +1,11 @@
 //! Features ownership and module boundaries.
 
-#[cfg(all(feature = "controller", feature = "publish"))]
+#[cfg(all(windows, feature = "controller", feature = "publish"))]
 pub(crate) mod chat;
-#[cfg(all(feature = "controller", feature = "publish"))]
+#[cfg(all(windows, feature = "controller", feature = "publish"))]
 pub(crate) mod voice;
 pub(crate) mod clipboard;
+#[cfg(windows)]
 pub(crate) mod drag_drop;
 pub(crate) mod file_transfer;
 #[cfg(feature = "host")]

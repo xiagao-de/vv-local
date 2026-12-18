@@ -552,7 +552,7 @@ pub(crate) fn run(parent: u32) -> Result<()> {
             stop.cancel();
             result
         });
-        let result = runtime.block_on(run_account(rx, &alive));
+        let result = runtime.block_on(run_account(rx, session, &alive));
         stop.cancel();
         displays
             .join()
@@ -561,7 +561,11 @@ pub(crate) fn run(parent: u32) -> Result<()> {
     })
 }
 type Incoming = tokio::sync::mpsc::Receiver<(Request, tokio::sync::oneshot::Sender<Reply>)>;
-async fn run_account(mut incoming: Incoming, running: &impl Fn() -> bool) -> Result<()> {
+async fn run_account(
+    mut incoming: Incoming,
+    session: u32,
+    running: &impl Fn() -> bool,
+) -> Result<()> {
     while running() {
         if !vault::applies()? {
             let command = tokio::select! { value=incoming.recv()=>value,_=tokio::time::sleep(Duration::from_millis(200))=>None };
@@ -580,7 +584,7 @@ async fn run_account(mut incoming: Incoming, running: &impl Fn() -> bool) -> Res
             }
             continue;
         }
-        run_authorized_account(&mut incoming, running).await?;
+        run_authorized_account(&mut incoming, session, running).await?;
         if incoming.is_closed() {
             break;
         }
@@ -589,6 +593,7 @@ async fn run_account(mut incoming: Incoming, running: &impl Fn() -> bool) -> Res
 }
 async fn run_authorized_account(
     incoming: &mut Incoming,
+    session: u32,
     running: &impl Fn() -> bool,
 ) -> Result<()> {
     let stores = CredentialStores::for_profile();
@@ -882,6 +887,20 @@ async fn run_authorized_account(
         p.cancel().await;
     }
     if let Some(c) = client {
+        if presence.is_some()
+            && c.host.status().connected
+            && process::active_session() != session
+        {
+            tracing::info!(
+                session,
+                active = process::active_session(),
+                "active Windows session changed; notifying participants before resident exit"
+            );
+            crate::features::host::participants::broadcast_host_event(
+                crate::protocol::host_event::kind::SESSION_SWITCH,
+            );
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
         c.host.retire();
         if let Some(p) = presence {
             p.close().await;

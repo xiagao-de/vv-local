@@ -130,7 +130,7 @@ impl State {
         dpi: &[(String, u32)],
         temporary: bool,
     ) -> Result<Vec<String>> {
-        let current = Topology::query(true)?.snapshot()?;
+        let current = Topology::query_active_or_empty()?.snapshot()?;
         let (restore, restored) = plan_restore(&self.journal, baseline, &current, temporary);
         let unchanged = restore.targets.len() == current.targets.len()
             && restore.targets.iter().all(|a| {
@@ -148,7 +148,7 @@ impl State {
                 );
             }
         }
-        let targets = Topology::query(true)?.targets()?;
+        let targets = Topology::query_active_or_empty()?.targets()?;
         for (identity, original) in dpi {
             let expected = self
                 .journal
@@ -170,7 +170,7 @@ impl State {
         Ok(restored)
     }
     pub(super) fn intend_layout(&mut self, layout: &SavedTopology) -> Result<()> {
-        let current = Topology::query(true)?.snapshot()?;
+        let current = Topology::query_active_or_empty()?.snapshot()?;
         self.save_layout_intent(&current, layout)
     }
     fn save_layout_intent(
@@ -207,7 +207,7 @@ impl State {
         self.save()
     }
     pub(super) fn intend_mode(&mut self, identity: &str, width: u32, height: u32) -> Result<()> {
-        let current = Topology::query(true)?.snapshot()?;
+        let current = Topology::query_active_or_empty()?.snapshot()?;
         let mut layout = current.clone();
         let target = layout
             .targets

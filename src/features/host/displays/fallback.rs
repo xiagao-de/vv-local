@@ -61,7 +61,7 @@ pub(super) fn screen(driver: &Driver) -> Result<Option<capture::Screen>> {
     let Some(identity) = output_identity(output)? else {
         return Ok(None);
     };
-    let targets = Topology::query(true)?.metadata()?;
+    let targets = Topology::query_active_or_empty()?.metadata()?;
     let Some(target) = target(&identity, &targets) else {
         return Ok(None);
     };
@@ -86,7 +86,7 @@ pub(super) fn ensure(
 ) -> Result<Option<capture::Screen>> {
     let existing = driver.fallback()?;
     let existing_identity = existing.map(output_identity).transpose()?.flatten();
-    let targets = Topology::query(true)?.metadata()?;
+    let targets = Topology::query_active_or_empty()?.metadata()?;
     if targets.iter().any(|t| {
         replacement(t, existing_identity.as_deref()) && !ignore.contains(&t.identity)
     }) {
@@ -123,13 +123,24 @@ pub(super) fn ensure(
     let output = driver.add_fallback(record.width, record.height, record.hz)?;
     let deadline = Instant::now() + Duration::from_secs(5);
     let identity = loop {
-        if let Some(identity) = output_identity(output)?
-            && Topology::query(false)?
+        match (|| -> Result<Option<String>> {
+            let Some(identity) = output_identity(output)? else {
+                return Ok(None);
+            };
+            if Topology::query(false)?
                 .metadata()?
                 .iter()
                 .any(|t| t.identity == identity && t.available)
-        {
-            break identity;
+            {
+                Ok(Some(identity))
+            } else {
+                Ok(None)
+            }
+        })() {
+            Ok(Some(identity)) => break identity,
+            Ok(None) => {}
+            Err(error) if display::topology::is_gen_failure(&error) => {}
+            Err(error) => return Err(error),
         }
         ensure!(
             Instant::now() < deadline,
@@ -140,7 +151,7 @@ pub(super) fn ensure(
     };
     // Re-read after arrival: keep newly connected physical monitors and do not
     // re-activate a virtual screen that its owner already reclaimed.
-    let mut layout = Topology::query(true)?.snapshot()?;
+    let mut layout = Topology::query_active_or_empty()?.snapshot()?;
     if !layout.targets.iter().any(|t| t.identity == identity) {
         let left = layout
             .targets
@@ -204,7 +215,7 @@ pub(super) fn retire(driver: &Driver, replacement_identity: Option<&str>) -> Res
         return Ok(true);
     };
     let own = output_identity(output)?;
-    let targets = Topology::query(true)?.metadata()?;
+    let targets = Topology::query_active_or_empty()?.metadata()?;
     if !targets.iter().any(|t| {
         replacement(t, own.as_deref()) && replacement_identity.is_none_or(|id| id == t.identity)
     }) {
@@ -253,7 +264,7 @@ impl Maintainer {
             return Ok(());
         }
         let own_identity = own.map(output_identity).transpose()?.flatten();
-        let targets = Topology::query(true)?.metadata()?;
+        let targets = Topology::query_active_or_empty()?.metadata()?;
         let other = targets
             .iter()
             .find(|t| replacement(t, own_identity.as_deref()));

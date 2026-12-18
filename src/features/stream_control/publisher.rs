@@ -92,7 +92,7 @@ fn clipboard_level(features: &peer::Hello) -> i32 {
 }
 
 fn host_hello() -> peer::Hello {
-    let mut hello = peer::hello(&[
+    let hello = peer::hello(&[
         feature::DISPLAY_CONFIG,
         feature::DISPLAY_VIRTUAL,
         feature::CLIPBOARD,
@@ -102,10 +102,14 @@ fn host_hello() -> peer::Hello {
         feature::VIDEO_RECOVERY,
         feature::ANNOTATION,
     ]);
+    #[cfg(windows)]
+    let mut hello = hello;
+    #[cfg(windows)]
     if crate::platform::pointer_input_available() {
         hello.features.insert(feature::TOUCH.into(), 1);
         hello.features.insert(feature::PEN.into(), 1);
     }
+    #[cfg(windows)]
     if crate::platform::secure_attention_available() {
         hello.features.insert(feature::INPUT_SAS.into(), 1);
     }

@@ -31,7 +31,7 @@ pub(crate) mod service;
 pub(crate) mod store;
 #[cfg(feature = "controller")]
 mod udp;
-#[cfg(feature = "desktop")]
+#[cfg(all(windows, feature = "desktop"))]
 pub(crate) mod ui;
 pub(crate) use farwing_client_core::features::port_mapping::{rules::RuleStatus, wire};
 #[cfg(feature = "controller")]

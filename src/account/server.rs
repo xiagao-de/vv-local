@@ -39,3 +39,11 @@ impl ProfileServer for ServerConfig {
         Self::clear_from(&server_directory()?)
     }
 }
+
+/// Apply the same compatibility policy to a saved server and a CLI login override.
+pub(crate) async fn save_checked(config: &ServerConfig) -> Result<Option<String>> {
+    let check = crate::account::compat::check(config).await;
+    let warning = crate::account::compat::admit(&check).map_err(anyhow::Error::msg)?;
+    config.save()?;
+    Ok(warning)
+}

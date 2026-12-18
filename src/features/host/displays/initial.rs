@@ -69,7 +69,7 @@ impl State {
             .filter(|d| d.width > 0 && d.height > 0)
             .map_or((1920, 1080), |d| (d.width, d.height));
         let mut automatic = None;
-        let targets = Topology::query(true)?.metadata()?;
+        let targets = Topology::query_active_or_empty()?.metadata()?;
         if !targets.iter().any(|t| t.available && !t.foreign()) {
             automatic = fallback::ensure(
                 self.fallback_driver()?,

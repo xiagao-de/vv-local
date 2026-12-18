@@ -1,5 +1,7 @@
 //! Wake-on-LAN network information and local delivery shared by controllers and relays.
+#[cfg(windows)]
 use crate::i18n::t;
+#[cfg(windows)]
 use crate::platform::wol as network;
 use anyhow::{Result, ensure};
 use farwing_protocol::api::WolInfoRequest;
@@ -113,8 +115,46 @@ impl Target {
     }
 }
 
+#[cfg(target_os = "macos")]
+pub(crate) async fn wake_locally(target: &farwing_protocol::api::WolTarget) -> Result<u32> {
+    send(Target::from_wire(target)?).await
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn destinations(target: &Target) -> Vec<SocketAddrV4> {
+    let mut addresses = Vec::with_capacity(4);
+    for addr in target.destinations() {
+        if addr.port() != 0 && !addresses.contains(&addr) {
+            addresses.push(addr);
+        }
+    }
+    addresses
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) async fn send(target: Target) -> Result<u32> {
+    let socket = tokio::net::UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).await?;
+    socket.set_broadcast(true)?;
+    let packet = target.packet();
+    let mut sent = 0;
+    let mut last_error = None;
+    for address in destinations(&target) {
+        match socket.send_to(&packet, address).await {
+            Ok(_) => sent += 1,
+            Err(error) => last_error = Some(error),
+        }
+    }
+    if sent == 0
+        && let Some(error) = last_error
+    {
+        return Err(error.into());
+    }
+    Ok(sent)
+}
+
 /// Broadcast a magic packet from this device to a target on one of its own
 /// networks (the server found the requester on the target's LAN).
+#[cfg(windows)]
 pub(crate) async fn wake_locally(target: &farwing_protocol::api::WolTarget) -> Result<u32> {
     let target = Target::from_wire(target)?;
     let interface = inventory()
@@ -131,6 +171,7 @@ pub(crate) async fn wake_locally(target: &farwing_protocol::api::WolTarget) -> R
     .map_err(|_| anyhow::anyhow!(t().features.wol_send_interrupted))??;
     Ok(sent.sent)
 }
+#[cfg(windows)]
 pub(crate) async fn inventory() -> Result<Vec<network::Interface>> {
     tokio::task::spawn_blocking(network::inventory)
         .await

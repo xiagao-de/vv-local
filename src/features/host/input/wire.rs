@@ -4,14 +4,61 @@ use crate::i18n::t;
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 
+#[cfg(windows)]
 use crate::platform::windows::input::keyboard;
 
+fn key_supported(usage: u32) -> bool {
+    #[cfg(windows)]
+    {
+        keyboard::scan(usage).is_some()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if crate::platform::macos::input::hid_to_cg_keycode(usage).is_some() {
+            return true;
+        }
+        // Consumer control page (0x0C) media/browser usages recognized by Input v2.
+        if (usage >> 16) == 0x0C {
+            return matches!(
+                usage & 0xffff,
+                0xb5 | 0xb6
+                    | 0xb7
+                    | 0xcd
+                    | 0xe2
+                    | 0xe9
+                    | 0xea
+                    | 0x183
+                    | 0x18a
+                    | 0x194
+                    | 0x221
+                    | 0x223..=0x227
+                    | 0x22a
+            );
+        }
+        false
+    }
+}
+
 pub const MAX_MESSAGE: usize = 4 * 1024;
+
+/// Authoritative snapshot of keys and mouse buttons currently held by the
+/// controller, carried in `Heartbeat` so the host can release any stale holds
+/// without dropping control or draining the channel.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct HeldState {
+    pub keys: Vec<u32>,
+    pub buttons: u8,
+}
+
+/// Valid mouse button bitmask (`1|2|16|32|64`).
+pub(crate) const VALID_BUTTON_MASK: u8 = 1 | 2 | 16 | 32 | 64;
+/// Upper bound on held keys reported in a single heartbeat snapshot.
+pub(crate) const MAX_HELD_KEYS: usize = 32;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) enum Event {
     Command(Command),
-    Heartbeat,
+    Heartbeat(Option<HeldState>),
     /// A physical key by HID usage `(page << 16) | id`.
     Key {
         usage: u32,
@@ -132,7 +179,7 @@ impl Event {
         match self {
             Self::Key { usage, .. } => {
                 ensure!(
-                    keyboard::scan(*usage).is_some(),
+                    key_supported(*usage),
                     "{}",
                     t().features.input_key_invalid
                 );
@@ -202,7 +249,19 @@ impl Event {
                     );
                 }
             }
-            Self::Heartbeat | Self::LockState { .. } | Self::Command(_) | Self::PointerCancel => {}
+            Self::Heartbeat(Some(state)) => {
+                ensure!(
+                    state.keys.len() <= MAX_HELD_KEYS,
+                    "{}",
+                    t().features.input_key_invalid
+                );
+                ensure!(
+                    state.buttons & !VALID_BUTTON_MASK == 0,
+                    "{}",
+                    t().features.input_mouse_button_invalid
+                );
+            }
+            Self::Heartbeat(None) | Self::LockState { .. } | Self::Command(_) | Self::PointerCancel => {}
         }
         Ok(())
     }
@@ -303,14 +362,33 @@ pub(crate) fn input(message: crate::protocol::input::InputMessage) -> Result<Opt
     };
     Ok(Some(match message.kind {
         None => return Ok(None),
-        Some(InputKind::Heartbeat(_)) => Event::Heartbeat,
+        Some(InputKind::Heartbeat(hb)) => {
+            if hb.has_state {
+                ensure!(
+                    hb.held_keys.len() <= MAX_HELD_KEYS,
+                    "{}",
+                    t().features.input_key_invalid
+                );
+                ensure!(
+                    hb.held_buttons & !u32::from(VALID_BUTTON_MASK) == 0,
+                    "{}",
+                    t().features.input_mouse_button_invalid
+                );
+                Event::Heartbeat(Some(HeldState {
+                    keys: hb.held_keys,
+                    buttons: hb.held_buttons as u8,
+                }))
+            } else {
+                Event::Heartbeat(None)
+            }
+        }
         Some(InputKind::Key(k)) => {
             ensure!(
                 matches!(k.usage >> 16, 0x07 | 0x0c) && k.usage & 0xffff != 0,
                 "{}",
                 t().features.input_key_invalid
             );
-            if keyboard::scan(k.usage).is_none() {
+            if !key_supported(k.usage) {
                 return Ok(None);
             }
             Event::Key {
@@ -499,8 +577,28 @@ mod tests {
             .is_err()
         );
         assert_eq!(
-            decode(InputKind::Heartbeat(protocol::Heartbeat {})).unwrap(),
-            Some(Event::Heartbeat)
+            decode(InputKind::Heartbeat(protocol::Heartbeat::default())).unwrap(),
+            Some(Event::Heartbeat(None))
+        );
+        assert_eq!(
+            decode(InputKind::Heartbeat(protocol::Heartbeat {
+                has_state: true,
+                held_keys: vec![0x0007_0004],
+                held_buttons: 1 | 2,
+            }))
+            .unwrap(),
+            Some(Event::Heartbeat(Some(HeldState {
+                keys: vec![0x0007_0004],
+                buttons: 1 | 2,
+            })))
+        );
+        assert!(
+            decode(InputKind::Heartbeat(protocol::Heartbeat {
+                has_state: true,
+                held_keys: Vec::new(),
+                held_buttons: 4, // invalid button bit
+            }))
+            .is_err()
         );
     }
 

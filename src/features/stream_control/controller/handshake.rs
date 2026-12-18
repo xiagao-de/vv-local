@@ -95,6 +95,7 @@ impl StreamControlHandle {
                 && state.viewing_enabled
                 && !state.annotation.enabled
                 && !state.annotation.toggling();
+            state.host_locked = None;
             self.endpoints.microphone.disconnect();
             self.endpoints.clipboard.suspend();
             self.endpoints.files.capabilities(false);
@@ -348,6 +349,12 @@ impl StreamControlHandle {
                 } else {
                     (t().features.host_display_changed_by)(&actor)
                 });
+            }
+            kind::SESSION_LOCKED => {
+                state.host_locked = Some(true);
+            }
+            kind::SESSION_UNLOCKED => {
+                state.host_locked = Some(false);
             }
             _ => {}
         }

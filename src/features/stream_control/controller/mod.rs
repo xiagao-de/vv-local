@@ -104,6 +104,7 @@ pub struct StreamControlSnapshot {
 pub(crate) struct ControlEndpoints {
     pub microphone: crate::media::microphone::Microphone,
     pub clipboard: crate::features::clipboard::Clipboard,
+    #[cfg(windows)]
     pub drag_drop: crate::features::drag_drop::controller::Controller,
     pub files: Arc<crate::features::file_transfer::Transport>,
     pub diagnostics: crate::diagnostics::remote::Controller,
@@ -145,6 +146,7 @@ struct StreamControlState {
     /// whether it restores the previous control state (automatic).
     /// A take awaiting the host: its sequence, whether automatic, whether
     /// it asks the host's user.
+    host_locked: Option<bool>,
     turn_request: Option<(i64, bool, bool)>,
     device_preferences: crate::features::viewing_settings::DevicePreferences,
     device_preferences_loaded: bool,
@@ -248,6 +250,7 @@ impl StreamControlHandle {
             remote_notice: None,
             remote_notices: 0,
             turn_request: None,
+            host_locked: None,
             remote_cursor: cursor.clone(),
             cursor_sync_needed: false,
             cursor_desired_capture: true,
@@ -390,6 +393,7 @@ impl StreamControlHandle {
             .send(wire::push(wire::SessionBody::VideoFeedback(feedback)))
             .is_ok()
     }
+    #[cfg(windows)]
     pub(crate) fn drag_drop(&self) -> &crate::features::drag_drop::controller::Controller {
         &self.endpoints.drag_drop
     }
@@ -400,6 +404,16 @@ impl StreamControlHandle {
 
     pub(crate) fn diagnostics(&self) -> &crate::diagnostics::remote::Controller {
         &self.endpoints.diagnostics
+    }
+
+    #[cfg_attr(windows, allow(dead_code))]
+    pub(crate) fn host_locked(&self) -> Option<bool> {
+        lock(&self.shared).host_locked
+    }
+
+    #[cfg_attr(windows, allow(dead_code))]
+    pub(crate) fn control_turn_pending(&self) -> bool {
+        lock(&self.shared).turn_request.is_some()
     }
 
     pub fn snapshot(&self) -> StreamControlSnapshot {

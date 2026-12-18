@@ -3,6 +3,7 @@ use super::parameters::{NETWORK_FLOOR, STARTUP_CEILING};
 use super::recovery::{Inbox, TrackFeedback};
 use crate::media::encoding::Codec;
 use crate::media::frame_crypto::{Codec as Wire, Encryptor};
+#[cfg(windows)]
 use crate::platform::deadline::Timer;
 use farwing_net::send::{self, Bounds, Config, SealFrame, Transport};
 pub(crate) use farwing_net::send::{Owner, Sending, Timeline, spawn_reports, spawn_sending};
@@ -22,6 +23,9 @@ pub(crate) fn transport(
         Config {
             network_floor: NETWORK_FLOOR,
             startup_ceiling: STARTUP_CEILING,
+            #[cfg(target_os = "macos")]
+            probe_timer: None,
+            #[cfg(windows)]
             probe_timer: Some(|wake| Ok(Box::new(Timer::new(wake)?))),
         },
     )

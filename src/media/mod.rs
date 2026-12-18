@@ -1,9 +1,9 @@
 //! Native media backends, preferences location and publication threads.
 
 pub(crate) mod audio;
-#[cfg(feature = "controller")]
+#[cfg(all(windows, feature = "controller"))]
 pub(crate) mod decoder;
-#[cfg(feature = "controller")]
+#[cfg(all(windows, feature = "controller"))]
 pub(crate) mod decoder_pool;
 pub(crate) mod microphone;
 pub mod preferences;
@@ -27,7 +27,7 @@ pub(crate) use farwing_net::{av1, frame_meta, video_format};
 
 /// Probe the local decoders in the background, before a viewer connects
 /// with this decoding mode. `delay` lets a background start settle first.
-#[cfg(feature = "controller")]
+#[cfg(all(windows, feature = "controller"))]
 pub fn prepare_decoder_support(mode: selection::ProcessingMode, delay: std::time::Duration) {
     decoder::prepare_native_decoder_support(mode, delay);
 }

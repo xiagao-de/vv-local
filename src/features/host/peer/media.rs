@@ -72,7 +72,7 @@ impl Worker {
         negotiated: Arc<Negotiated>,
         transport: Transport,
         publication: tokio::sync::watch::Sender<Published>,
-        pointer: Arc<Mutex<Option<crate::platform::windows::cursor_shape::Snapshot>>>,
+        pointer: Arc<Mutex<Option<crate::platform::cursor_shape::Snapshot>>>,
         recovery: Arc<Inbox>,
         forwarded: Arc<crate::features::host::forwarding::Flags>,
     ) -> Result<Self> {

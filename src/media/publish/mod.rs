@@ -5,7 +5,7 @@ pub(crate) mod encode_group;
 #[cfg(feature = "host")]
 pub(crate) mod pipeline;
 pub(crate) mod sending;
-#[cfg(feature = "controller")]
+#[cfg(all(windows, feature = "controller"))]
 pub(crate) mod video;
 
 #[cfg(feature = "host")]
@@ -26,6 +26,7 @@ pub(crate) fn backend_filter() -> Option<format::Backend> {
             "nvidia" => Some(Backend::Nvidia),
             "amd" => Some(Backend::Amd),
             "intel" => Some(Backend::Intel),
+            "videotoolbox" => Some(Backend::VideoToolbox),
             "software" => Some(Backend::Software),
             _ => None,
         }

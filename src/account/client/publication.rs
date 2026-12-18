@@ -4,6 +4,7 @@ use crate::{
     account::reporting,
     platform::device_profile,
 };
+#[cfg(windows)]
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::task::JoinHandle;
@@ -20,6 +21,7 @@ impl Drop for Sync {
         }
     }
 }
+#[cfg(windows)]
 #[derive(Serialize, Deserialize)]
 struct Receipt {
     image_sha256: String,
@@ -31,10 +33,12 @@ fn digest(bytes: &[u8]) -> String {
 
 /// How often a published wallpaper is checked against the server (one that
 /// lost it, or holds another, gets it again).
+#[cfg(windows)]
 const VERIFY_EVERY: std::time::Duration = std::time::Duration::from_secs(15 * 60);
 
 /// When a failed publication is tried again: 1, 2, 5, 10, then every 30
 /// minutes (a server that refused it may have been updated meanwhile).
+#[cfg(any(windows, test))]
 fn retry_after(failures: u32) -> std::time::Duration {
     const MINUTES: [u64; 5] = [1, 2, 5, 10, 30];
     let index = (failures.max(1) as usize - 1).min(MINUTES.len() - 1);
@@ -79,13 +83,18 @@ impl ProfileDevice {
         let session = session.clone();
         sync.task = Some(tokio::spawn(async move {
             let job = async {
+                #[cfg(windows)]
                 let mut source_seen = None;
+                #[cfg(windows)]
                 let mut source_error = None;
                 // The image made of the current source, and when it is next
                 // checked against the server (at once, after a failure, or
                 // `VERIFY_EVERY`).
+                #[cfg(windows)]
                 let mut prepared: Option<bytes::Bytes> = None;
+                #[cfg(windows)]
                 let mut due = std::time::Instant::now();
+                #[cfg(windows)]
                 let mut failures = 0u32;
                 let mut explicit = false;
                 let mut readback_needed = true;
@@ -127,11 +136,14 @@ impl ProfileDevice {
                             }
                         }
                     }
+                    #[cfg(windows)]
                     let source =
                         tokio::task::spawn_blocking(device_profile::wallpaper_source).await?;
+                    #[cfg(windows)]
                     if source.is_ok() {
                         source_error = None;
                     }
+                    #[cfg(windows)]
                     match source {
                         Ok(source) => {
                             // A new source (or a refresh): its image, made once.
@@ -277,6 +289,7 @@ async fn verify_owner(
     .context("wallpaper identity check interrupted")?
 }
 
+#[cfg(windows)]
 async fn synchronize(
     api: ServerApi,
     device: DeviceHandle,

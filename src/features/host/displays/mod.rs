@@ -317,7 +317,7 @@ impl Session {
                 t().features.screen_operation_cancelled
             );
             state.save()?;
-            let current = Topology::query(true)?.snapshot()?;
+            let current = Topology::query_active_or_empty()?.snapshot()?;
             if current.targets.len() == 1
                 && current.targets[0].identity == identity
                 && !state.journal.baseline.targets.is_empty()
@@ -574,7 +574,7 @@ fn remove_owned(driver: &Driver, guid: &str) -> Result<()> {
     }
 }
 fn current_dpi() -> Result<Vec<(String, u32)>> {
-    Ok(Topology::query(true)?
+    Ok(Topology::query_active_or_empty()?
         .metadata()?
         .into_iter()
         .filter_map(|t| t.dpi.map(|d| (t.identity, d.current)))
@@ -587,7 +587,7 @@ fn find_screen(identity: &str) -> Result<capture::Screen> {
         .context(t().features.screen_target_not_on_desktop)
 }
 fn restore_dpi(values: &[(String, u32)]) -> Result<()> {
-    let targets = Topology::query(true)?.metadata()?;
+    let targets = Topology::query_active_or_empty()?.metadata()?;
     for (identity, dpi) in values {
         if let Some(target) = targets.iter().find(|t| &t.identity == identity) {
             target.set_dpi(*dpi, || true)?;
@@ -633,7 +633,7 @@ impl State {
             );
         }
         self.begin()?;
-        self.journal.super_baseline = Some(Topology::query(true)?.snapshot()?);
+        self.journal.super_baseline = Some(Topology::query_active_or_empty()?.snapshot()?);
         self.journal.super_dpi = current_dpi()?;
         self.save()?;
         let spec = Virtual {
@@ -664,7 +664,7 @@ impl State {
     }
     fn begin(&mut self) -> Result<()> {
         if !self.dirty {
-            self.journal.baseline = Topology::query(true)?.snapshot()?;
+            self.journal.baseline = Topology::query_active_or_empty()?.snapshot()?;
             self.journal.dpi = current_dpi()?;
             self.journal.applied = Some(self.journal.baseline.clone());
             self.journal.applied_dpi = self.journal.dpi.clone();
@@ -710,8 +710,9 @@ impl State {
         // is never replayed just because Windows has not converged yet.
         let deadline = std::time::Instant::now() + Duration::from_secs(3);
         let (snapshot, dpi) = loop {
-            let observed =
-                (|| -> Result<_> { Ok((Topology::query(true)?.snapshot()?, current_dpi()?)) })();
+            let observed = (|| -> Result<_> {
+                Ok((Topology::query_active_or_empty()?.snapshot()?, current_dpi()?))
+            })();
             match observed {
                 Ok(state) => break state,
                 Err(error) if std::time::Instant::now() >= deadline => return Err(error),
@@ -858,7 +859,7 @@ impl State {
             "{}",
             t().system.display_desktop_unavailable
         );
-        let before = Topology::query(true)?.snapshot()?;
+        let before = Topology::query_active_or_empty()?.snapshot()?;
         let dpi = current_dpi()?;
         let preferences = self.preferences.clone();
         let guid = spec.guid.clone();
@@ -917,14 +918,19 @@ impl State {
                 "{}",
                 t().features.screen_operation_cancelled
             );
-            let topology = Topology::query(false)?;
-            if let Some(identity) = topology.identity_of(output.adapter, output.target)
-                && let Some(target) = topology
-                    .targets()?
-                    .into_iter()
-                    .find(|t| t.identity == identity)
-            {
-                break target;
+            match Topology::query(false) {
+                Ok(topology) => {
+                    if let Some(identity) = topology.identity_of(output.adapter, output.target)
+                        && let Some(target) = topology
+                            .targets()?
+                            .into_iter()
+                            .find(|t| t.identity == identity)
+                    {
+                        break target;
+                    }
+                }
+                Err(error) if display::topology::is_gen_failure(&error) => {}
+                Err(error) => return Err(error),
             }
             ensure!(
                 std::time::Instant::now() < deadline,
@@ -937,7 +943,7 @@ impl State {
         self.save()?;
         // A physical monitor may return while the IDD monitor is arriving.
         // Preserve its current layout instead of applying the earlier empty one.
-        let mut before = Topology::query(true)?.snapshot()?;
+        let mut before = Topology::query_active_or_empty()?.snapshot()?;
         before.targets.retain(|t| t.identity != target.identity);
         let default_left = before
             .targets
@@ -1043,7 +1049,46 @@ impl State {
                 targets: vec![only],
             };
             self.intend_layout(&layout)?;
-            layout.apply()?;
+            ensure!(
+                layout.apply()?.is_empty(),
+                "{}",
+                t().features.screen_virtual_not_in_layout
+            );
+            // Wait until Windows settles on the sole super-screen path and exposes it to capture.
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            loop {
+                ensure!(
+                    lease.requested(),
+                    "{}",
+                    t().features.screen_operation_cancelled
+                );
+                let ready = (|| -> Result<bool> {
+                    let topology = Topology::query_active_or_empty()?;
+                    if topology.paths.len() != 1 {
+                        return Ok(false);
+                    }
+                    let targets = topology.metadata()?;
+                    if !targets.iter().any(|t| {
+                        t.active && t.available && t.identity == target.identity
+                    }) {
+                        return Ok(false);
+                    }
+                    Ok(find_screen(&target.identity).is_ok())
+                })();
+                match ready {
+                    Ok(true) => break,
+                    Ok(false) => {}
+                    Err(error) if display::topology::is_gen_failure(&error) => {}
+                    Err(error) if std::time::Instant::now() >= deadline => return Err(error),
+                    Err(_) => {}
+                }
+                ensure!(
+                    std::time::Instant::now() < deadline,
+                    "{}",
+                    t().features.screen_super_not_ready
+                );
+                std::thread::sleep(Duration::from_millis(25));
+            }
         }
         self.applied()?;
         let mut screen = find_screen(&target.identity)?;
@@ -1065,7 +1110,7 @@ impl State {
         validate_modes(&[(width, height)])?;
         let index = self.owned_index(&identity)?;
         let original = self.journal.owned[index].clone();
-        let before = Topology::query(true)?.snapshot()?;
+        let before = Topology::query_active_or_empty()?.snapshot()?;
         let before_dpi = current_dpi()?;
         let target = Topology::query(false)?
             .targets()?

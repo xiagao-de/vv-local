@@ -1,4 +1,5 @@
 //! The native overlay and system events follow the host's participant hub.
+#[cfg(windows)]
 mod overlay;
 
 pub(crate) use farwing_client_core::features::host::participants::{
@@ -15,13 +16,16 @@ pub(crate) fn join(
 ) -> Membership {
     let membership =
         farwing_client_core::features::host::participants::join(key, profile, control, watching);
+    #[cfg(windows)]
     overlay::start();
+    #[cfg(windows)]
     crate::platform::windows::host_lifecycle::start(lifecycle);
     membership
 }
 
 /// Tell participants about a suspend or session switch before it cuts them
 /// off; they wait for the host instead of failing (§10).
+#[cfg(windows)]
 fn lifecycle(event: crate::platform::windows::host_lifecycle::Event) {
     use crate::platform::windows::host_lifecycle::Event;
     use crate::protocol::host_event::kind;

@@ -5,7 +5,7 @@
 
 #[cfg(feature = "host")]
 mod hosting;
-#[cfg(feature = "host")]
+#[cfg(all(windows, feature = "host"))]
 pub(crate) mod resident;
 #[cfg(feature = "host")]
 use super::host_client::HostClient;
@@ -46,13 +46,13 @@ pub(crate) struct ActivePresence {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PresenceMode {
     InProcess,
-    #[cfg(feature = "host")]
+    #[cfg(all(windows, feature = "host"))]
     Resident,
 }
 
 impl PresenceMode {
     pub(crate) fn current() -> Self {
-        #[cfg(feature = "host")]
+        #[cfg(all(windows, feature = "host"))]
         if crate::platform::presence::managed() {
             return Self::Resident;
         }
@@ -120,7 +120,7 @@ impl ActivePresence {
             let ended = client.ended();
             let run = async {
                 match mode {
-                    #[cfg(feature = "host")]
+                    #[cfg(all(windows, feature = "host"))]
                     PresenceMode::Resident => {
                         resident::observe(&client, events.clone(), task_cancel.clone()).await
                     }

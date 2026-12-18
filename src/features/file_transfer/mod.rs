@@ -4,14 +4,14 @@
 #[cfg(feature = "host")]
 pub(crate) mod host;
 pub(crate) use farwing_client_core::features::file_transfer::{model, wire};
-mod storage;
+pub(crate) mod storage;
 #[cfg(feature = "controller")]
 pub(crate) use storage::Store;
 #[cfg(feature = "controller")]
 pub(crate) mod service;
 #[cfg(feature = "controller")]
 mod tasks;
-#[cfg(feature = "desktop")]
+#[cfg(all(windows, feature = "desktop"))]
 pub(crate) mod ui;
 
 #[cfg(feature = "controller")]

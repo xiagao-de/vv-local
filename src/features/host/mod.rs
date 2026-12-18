@@ -9,10 +9,15 @@ pub(crate) mod assist;
 pub(crate) mod audio;
 pub(crate) mod clipboard;
 pub(crate) mod desktop;
+#[cfg(windows)]
+pub(crate) mod displays;
+#[cfg(target_os = "macos")]
+#[path = "displays/macos.rs"]
 pub(crate) mod displays;
 pub(crate) mod files;
 pub(crate) mod forwarding;
 pub(crate) mod input;
+#[cfg_attr(target_os = "macos", path = "microphone_macos.rs")]
 pub(crate) mod microphone;
 pub(crate) mod participants;
 pub(crate) mod peer;
@@ -21,6 +26,7 @@ mod settings;
 pub(crate) use settings::HostSettings;
 #[cfg(feature = "desktop")]
 pub(crate) use settings::Store as SettingsStore;
+#[cfg_attr(target_os = "macos", path = "wol_macos.rs")]
 pub(crate) mod wol;
 
 use crate::media::publish::{EncodingSettings, VideoConfig, format, parameters, recovery};
