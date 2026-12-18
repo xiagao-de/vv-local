@@ -124,7 +124,8 @@ impl RtcpFeedbackBuffer {
             if let Err(error) = send_picture_loss_indication(connection, media_ssrc).await {
                 tracing::warn!(%error, "buffered keyframe request failed");
             }
-        } else if !nack_sequences.is_empty()
+        }
+        if !nack_sequences.is_empty()
             && let Err(error) =
                 send_transport_layer_nack(connection, media_ssrc, &nack_sequences).await
         {
@@ -169,7 +170,7 @@ impl NackRequester {
     }
 
     pub(super) fn set_rtt(&mut self, rtt: Duration) {
-        self.rtt = rtt;
+        self.rtt = rtt.clamp(Duration::from_millis(5), Duration::from_millis(1_000));
     }
 
     pub(super) fn set_patience(&mut self, patience: Duration) {
@@ -182,7 +183,6 @@ impl NackRequester {
         starts_keyframe: bool,
         recovered: bool,
     ) -> NackReceiveResult {
-        let now = Instant::now();
         if !self.initialized {
             self.initialized = true;
             self.newest_sequence_number = sequence_number;
@@ -214,7 +214,9 @@ impl NackRequester {
         if starts_keyframe && !self.keyframes.contains(&sequence_number) {
             self.keyframes.push(sequence_number);
         }
-        Self::erase_before_cutoff(&mut self.keyframes, sequence_number);
+        if !self.keyframes.is_empty() {
+            Self::erase_before_cutoff(&mut self.keyframes, sequence_number);
+        }
         if recovered {
             if !self.recovered.contains(&sequence_number) {
                 self.recovered.push(sequence_number);
@@ -227,9 +229,17 @@ impl NackRequester {
         }
 
         let missing_start = self.newest_sequence_number.wrapping_add(1);
-        let request_keyframe = self.add_missing(missing_start, sequence_number);
+        let request_keyframe = if missing_start != sequence_number {
+            self.add_missing(missing_start, sequence_number)
+        } else {
+            false
+        };
         self.newest_sequence_number = sequence_number;
-        let mut batch = self.get_batch(NackFilter::Sequence, now);
+        let mut batch = if !self.entries.is_empty() && missing_start != sequence_number {
+            self.get_batch(NackFilter::Sequence, Instant::now())
+        } else {
+            NackBatch::default()
+        };
         batch.request_keyframe |= request_keyframe;
         batch.loss &= !request_keyframe;
         NackReceiveResult {
@@ -252,27 +262,37 @@ impl NackRequester {
     }
 
     pub(super) fn clear_up_to(&mut self, sequence_number: u16) {
-        // Packets still missing below a continuous point were skipped.
-        let before = self.entries.len();
-        self.entries
-            .retain(|sequence, _| sequence_ahead_or_at(*sequence, sequence_number));
-        self.final_lost_packets = self
-            .final_lost_packets
-            .saturating_add((before - self.entries.len()) as u64);
-        self.keyframes
-            .retain(|sequence| sequence_ahead_or_at(*sequence, sequence_number));
-        self.recovered
-            .retain(|sequence| sequence_ahead_or_at(*sequence, sequence_number));
+        if self.initialized && sequence_ahead_of(sequence_number, self.newest_sequence_number) {
+            return;
+        }
+        if !self.entries.is_empty() {
+            let before = self.entries.len();
+            self.entries
+                .retain(|sequence, _| sequence_ahead_or_at(*sequence, sequence_number));
+            self.final_lost_packets = self
+                .final_lost_packets
+                .saturating_add((before - self.entries.len()) as u64);
+        }
+        if !self.keyframes.is_empty() {
+            self.keyframes
+                .retain(|sequence| sequence_ahead_or_at(*sequence, sequence_number));
+        }
+        if !self.recovered.is_empty() {
+            self.recovered
+                .retain(|sequence| sequence_ahead_or_at(*sequence, sequence_number));
+        }
     }
 
     pub(super) fn add_missing(&mut self, start: u16, end: u16) -> bool {
-        let before_age_cleanup = self.entries.len();
-        let cutoff = end.wrapping_sub(RTP_MAX_PACKET_AGE);
-        self.entries
-            .retain(|sequence, _| sequence_ahead_or_at(*sequence, cutoff));
-        self.final_lost_packets = self
-            .final_lost_packets
-            .saturating_add((before_age_cleanup - self.entries.len()) as u64);
+        if !self.entries.is_empty() {
+            let before_age_cleanup = self.entries.len();
+            let cutoff = end.wrapping_sub(RTP_MAX_PACKET_AGE);
+            self.entries
+                .retain(|sequence, _| sequence_ahead_or_at(*sequence, cutoff));
+            self.final_lost_packets = self
+                .final_lost_packets
+                .saturating_add((before_age_cleanup - self.entries.len()) as u64);
+        }
         let count = usize::from(end.wrapping_sub(start));
         while self.entries.len().saturating_add(count) > RTP_MAX_NACK_PACKETS
             && self.remove_until_keyframe()
@@ -328,6 +348,9 @@ impl NackRequester {
     }
 
     pub(super) fn get_batch(&mut self, filter: NackFilter, now: Instant) -> NackBatch {
+        if self.entries.is_empty() {
+            return NackBatch::default();
+        }
         let newest = self.newest_sequence_number;
         let rtt = self.rtt;
         let mut sequences = Vec::new();
@@ -337,15 +360,17 @@ impl NackRequester {
         let mut stale = false;
         let mut late = false;
         self.entries.retain(|_, entry| {
-            let retry_delay = nack_retry_delay(rtt, entry.retries);
             let should_send = match filter {
                 NackFilter::Sequence => {
                     entry.sent_at.is_none()
                         && sequence_ahead_or_at(newest, entry.send_at_sequence_number)
                 }
-                NackFilter::Time => entry
-                    .sent_at
-                    .is_none_or(|sent_at| now.duration_since(sent_at) >= retry_delay),
+                NackFilter::Time => {
+                    let retry_delay = nack_retry_delay(rtt, entry.retries);
+                    entry
+                        .sent_at
+                        .is_none_or(|sent_at| now.duration_since(sent_at) >= retry_delay)
+                }
             };
             if should_send {
                 sequences.push(entry.sequence_number);
@@ -474,10 +499,10 @@ pub(super) fn sequence_order(left: &u16, right: &u16) -> std::cmp::Ordering {
 pub(super) fn nack_retry_delay(rtt: Duration, retries: u8) -> Duration {
     // RTT rounded to milliseconds, exponential retry term
     // truncated to milliseconds; compare their minimum, not sub-ms floats.
-    let rtt_ms = ((rtt.as_micros() + 500) / 1_000) as u64;
+    let rtt_ms = ((rtt.as_micros() + 500) / 1_000).clamp(5, 1_000) as u64;
     let backoff_ms = (RTP_NACK_BACKOFF_START.as_millis() as f64
         * RTP_NACK_BACKOFF_BASE.powi(i32::from(retries))) as u64;
-    Duration::from_millis(rtt_ms.min(backoff_ms))
+    Duration::from_millis(rtt_ms.max(backoff_ms.min(rtt_ms.saturating_mul(2))))
 }
 
 pub async fn send_picture_loss_indication(

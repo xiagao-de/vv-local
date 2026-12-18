@@ -1,7 +1,7 @@
 //! Sender transport feedback -> GoogCC. Times are taken at actual packet egress.
 use super::Bounds;
 use goog_cc::{
-    GoogCcConfig, GoogCcNetworkController,
+    AlrDetectorConfig, GoogCcConfig, GoogCcNetworkController,
     experiments::FieldTrials,
     network_control::{NetworkControllerConfig, NetworkControllerInterface},
     transport::*,
@@ -85,13 +85,26 @@ impl Controller {
             .alr_experiment_settings
             .alr_stop_budget_level_percent = -60;
         field_trials.alr_experiment_settings.group_id = 3;
+        field_trials.alr_detector_parameters = AlrDetectorConfig {
+            bandwidth_usage_ratio: 0.80,
+            start_budget_level_ratio: 0.95,
+            stop_budget_level_ratio: -0.60,
+        };
         field_trials.probing_configuration.probe_max_allocation = true;
+        field_trials.probing_configuration.skip_initial_probing = true;
+        field_trials.probing_configuration.skip_mid_call_probing = true;
+        field_trials.probing_configuration.probe_initial_allocation = true;
+        field_trials.probing_configuration.recovery_probe_interval = TimeDelta::from_seconds(4);
+        field_trials.probing_configuration.recovery_probe_scale = 1.6;
+        field_trials.probing_configuration.recovery_probe_max_fraction = 0.75;
         field_trials.min_alloc_as_lower_bound = false;
         field_trials.ignore_probes_lower_than_network_state_estimate = false;
         field_trials.limit_probes_lower_than_throughput_estimate = false;
-        field_trials.safe_reset_on_route_change.enabled = false;
+        field_trials.safe_reset_on_route_change.enabled = true;
+        field_trials.safe_reset_on_route_change.ack = true;
         field_trials.loss_based_control.enabled = false;
         field_trials.loss_based_bwe_v2.enabled = false;
+        field_trials.loss_observation_band = true;
         let at = Timestamp::from_micros(1_000_000);
         let core = GoogCcNetworkController::new(
             NetworkControllerConfig {
@@ -378,6 +391,18 @@ impl Controller {
                 loss = self.loss, rtt_ms = self.rtt.ms(), "host rate");
         }
         self.burst.tick(self.now().us(), self.rtt.us().max(0));
+        let queue_ms = if self.pacing > 0 {
+            queued_bytes as f64 * 8_000.0 / f64::from(self.pacing)
+        } else {
+            0.0
+        };
+        self.core.set_recovery_probe_allowed(
+            self.available
+                && self.pressure.state == 0
+                && !self.delay_overuse()
+                && self.loss <= 0.04
+                && queue_ms <= 20.0,
+        );
         let update = self.core.on_process_interval(ProcessInterval {
             at_time: self.now(),
             pacer_queue: Some(DataSize::from_bytes(queued_bytes as i64)),
@@ -535,6 +560,24 @@ impl Controller {
         if packets.is_empty() {
             return;
         }
+        let max_reported_send = packets
+            .iter()
+            .map(|p| p.sent_packet.send_time)
+            .max()
+            .unwrap_or(now);
+        let reorder_tolerance = self.rtt.max(TimeDelta::from_millis(500));
+        let seq_cutoff = base.saturating_sub(64);
+        for (&seq, stored) in self.history.range_mut(..base) {
+            if stored.reported.is_none()
+                && (seq < seq_cutoff
+                    || max_reported_send - stored.packet.send_time >= reorder_tolerance)
+            {
+                self.flight = self
+                    .flight
+                    .saturating_sub(stored.packet.size.bytes() as usize);
+                stored.reported = Some(false);
+            }
+        }
         self.feedback_count = self.feedback_count.saturating_add(1);
         packets.sort_by_key(|p| p.sent_packet.send_time);
         self.pressure.update(&packets);
@@ -629,10 +672,15 @@ impl Pressure {
             return;
         }
         let now = end * 100_000;
-        let valid: Vec<(u32, u32)> = self
+        const MIN_PRESSURE_LOSS_RATE: f64 = 0.015;
+        const MIN_SENT_STD_PACKETS: f64 = 2.5;
+        const MIN_LOSS_VARIANCE: f64 = 2.5e-5;
+        const PRESSURE_ENTER_THRESHOLD: f64 = 0.6;
+        const PRESSURE_KEEP_THRESHOLD: f64 = 0.5;
+
+        let window_stats: Vec<(u32, u32)> = self
             .groups
             .range(end - 20..end)
-            .filter(|(_, packets)| packets.len() >= 10)
             .map(|(_, packets)| {
                 (
                     packets.len() as u32,
@@ -640,9 +688,19 @@ impl Pressure {
                 )
             })
             .collect();
+        let all_sent: u32 = window_stats.iter().map(|(s, _)| *s).sum();
+        let all_lost: u32 = window_stats.iter().map(|(_, l)| *l).sum();
+        let valid: Vec<(u32, u32)> = window_stats
+            .into_iter()
+            .filter(|(s, _)| *s >= 10)
+            .collect();
         let total: u32 = valid.iter().map(|(s, _)| *s).sum();
         let mut correlation = None;
-        let mut loss = 0.0;
+        let mut loss = if all_sent > 0 {
+            all_lost as f64 / all_sent as f64
+        } else {
+            0.0
+        };
         if valid.len() >= 14 && total >= 200 {
             let n = valid.len() as f64;
             let sent_mean = total as f64 / n;
@@ -659,16 +717,17 @@ impl Pressure {
                 yy += y * y;
                 xy += x * y;
             }
-            if xx / n / (sent_mean * sent_mean) >= 0.01
-                && yy / n >= 0.000001
+            if (xx / n).sqrt() >= MIN_SENT_STD_PACKETS
+                && yy / n >= MIN_LOSS_VARIANCE
                 && xx > 0.0
                 && yy > 0.0
             {
                 correlation = Some(xy / (xx * yy).sqrt());
             }
         }
-        let low_loss = valid.len() >= 20 && loss < 0.03;
-        let over = !low_loss && correlation.is_some_and(|r| r > 0.6);
+        let low_loss = (valid.len() >= 14 && total >= 200 || all_sent >= 200)
+            && loss < MIN_PRESSURE_LOSS_RATE;
+        let over = !low_loss && correlation.is_some_and(|r| r > PRESSURE_ENTER_THRESHOLD);
         match self.state {
             0 if over => {
                 self.state = 1;
@@ -687,10 +746,8 @@ impl Pressure {
             }
             1 => {
                 self.confirmations = 0;
-                if low_loss || self.candidate.is_some_and(|at| now - at >= 1_000_000) {
-                    self.state = 0;
-                    self.candidate = None;
-                }
+                self.candidate = None;
+                self.state = 0;
             }
             2 => {
                 if low_loss {
@@ -702,7 +759,7 @@ impl Pressure {
                 } else {
                     self.clear_at = None;
                     self.clear_count = 0;
-                    if correlation.is_some_and(|r| r > 0.5) {
+                    if correlation.is_some_and(|r| r > PRESSURE_KEEP_THRESHOLD) {
                         self.last_pressure = Some(now);
                     }
                 }
@@ -712,10 +769,12 @@ impl Pressure {
             }
             _ => {}
         }
-        if self.state == 2 {
+        if self.state == 2 || low_loss || loss < MIN_PRESSURE_LOSS_RATE {
             self.random_loss = false;
         } else if let Some(r) = correlation {
-            self.random_loss = loss >= 0.03 && r < 0.6;
+            self.random_loss = loss >= MIN_PRESSURE_LOSS_RATE && r < PRESSURE_ENTER_THRESHOLD;
+        } else if loss >= 0.10 {
+            self.random_loss = false;
         }
     }
 }
@@ -785,5 +844,109 @@ mod tests {
         c.route_changed();
         assert_eq!(c.stable_estimate(), c.target);
         assert!(c.estimate_history.is_empty());
+    }
+
+    fn make_bucket(group: i64, seq_start: i64, sent: usize, lost: usize) -> Vec<PacketResult> {
+        let mut out = Vec::with_capacity(sent);
+        for i in 0..sent {
+            let received = i >= lost;
+            out.push(PacketResult {
+                sent_packet: SentPacket {
+                    audio: false,
+                    send_time: Timestamp::from_micros(group * 100_000 + i as i64 * 500),
+                    sequence_number: seq_start + i as i64,
+                    ..Default::default()
+                },
+                receive_time: if received {
+                    Timestamp::from_micros(group * 100_000 + 20_000 + i as i64 * 500)
+                } else {
+                    Timestamp::plus_infinity()
+                },
+                ..Default::default()
+            });
+        }
+        out
+    }
+
+    #[test]
+    fn pressure_clears_random_loss_when_loss_returns_to_zero() {
+        let mut p = Pressure::default();
+        let mut seq = 1i64;
+        for g in 1..=22 {
+            let (sent, lost) = if g % 2 == 0 { (25, 1) } else { (12, 1) };
+            let packets = make_bucket(g, seq, sent, lost);
+            seq += sent as i64;
+            p.update(&packets);
+        }
+        assert_ne!(p.state, 2);
+        assert!(p.random_loss);
+        for g in 23..=45 {
+            let packets = make_bucket(g, seq, 18, 0);
+            seq += 18;
+            p.update(&packets);
+        }
+        assert!(!p.random_loss);
+    }
+
+    #[test]
+    fn pressure_clears_even_with_one_sparse_bucket() {
+        let mut p = Pressure::default();
+        let mut seq = 1i64;
+        for g in 1..=30 {
+            let (sent, lost) = if g % 2 == 0 { (28, 3) } else { (12, 0) };
+            let packets = make_bucket(g, seq, sent, lost);
+            seq += sent as i64;
+            p.update(&packets);
+        }
+        assert_eq!(p.state, 2);
+        for g in 31..=65 {
+            let sent = if g == 45 { 5 } else { 18 };
+            let packets = make_bucket(g, seq, sent, 0);
+            seq += sent as i64;
+            p.update(&packets);
+        }
+        assert_eq!(p.state, 0);
+    }
+
+    #[test]
+    fn lost_twcc_report_expires_old_inflight_bytes() {
+        use webrtc::rtcp::transport_feedbacks::transport_layer_cc::{
+            RecvDelta, RunLengthChunk, StatusChunkTypeTcc,
+        };
+        let bounds = Bounds {
+            initial: 4_000_000,
+            maximum: 20_000_000,
+            reservation: 0,
+            probe: 0,
+        };
+        let mut ctrl = Controller::new(bounds, 0);
+        let first_seq = ctrl.next_sequence();
+        ctrl.sent(first_seq, 1200, PacedPacketInfo::default(), None, false);
+        for _ in 1..100 {
+            let seq = ctrl.next_sequence();
+            ctrl.sent(seq, 1200, PacedPacketInfo::default(), None, false);
+        }
+        assert_eq!(ctrl.flight, 100 * 1200);
+        let fb = TransportLayerCc {
+            sender_ssrc: 1,
+            media_ssrc: 2,
+            base_sequence_number: (first_seq + 70) as u16,
+            packet_status_count: 30,
+            reference_time: 100,
+            fb_pkt_count: 2,
+            packet_chunks: vec![PacketStatusChunk::RunLengthChunk(RunLengthChunk {
+                type_tcc: StatusChunkTypeTcc::RunLengthChunk,
+                packet_status_symbol: SymbolTypeTcc::PacketReceivedSmallDelta,
+                run_length: 30,
+            })],
+            recv_deltas: (0..30)
+                .map(|_| RecvDelta {
+                    type_tcc_packet: SymbolTypeTcc::PacketReceivedSmallDelta,
+                    delta: 250,
+                })
+                .collect(),
+        };
+        ctrl.feedback(&fb);
+        assert_eq!(ctrl.flight, 64 * 1200);
     }
 }
