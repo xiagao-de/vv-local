@@ -1,101 +1,102 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/brand/horizontal-dark.svg">
-    <img alt="Farwing" src="assets/brand/horizontal-light.svg" width="380">
+    <img alt="VV近程 (vv-local)" src="assets/brand/horizontal-light.svg" width="380">
   </picture>
 </p>
 
-# Farwing
+# VV近程（vv-local）
 
-Farwing 是可自建、可独立部署的远程控制与桌面串流软件，定位类似 Moonlight 与 RustDesk：Windows 客户端、自建的 **Farwing Server** 和双方共享的 **Farwing Protocol**。
+**VV近程（`vv-local`）** 是可自建、低延迟、零拷贝硬件加速的跨平台远程控制与桌面串流软件，基于开源项目 [Farwing](https://github.com/djkcyl/farwing)（`AGPL-3.0-only`）持续增强打造，重点补齐并打磨了 **macOS 原生客户端（Apple Silicon / Metal / VideoToolbox / WKWebView 控制中心）**、跨平台输入控制体验与网络/编解码稳定性。
+
+> **开源许可与衍生声明（AGPL-3.0-only §5(a)）**
+> 本项目基于 [`djkcyl/farwing`](https://github.com/djkcyl/farwing) v0.2.1（`AGPL-3.0-only`）修改与衍生，最后修改日期：**2026-12-18**。
+> 本项目继续严格遵循 [GNU Affero General Public License v3.0 (`AGPL-3.0-only`)](LICENSE) 开源发布，完整保留上游版权与第三方许可声明（见 [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES)）。
+
+## 组件一览
 
 | 组件 | 位置 | 说明 |
 | --- | --- | --- |
-| Farwing Client | 仓库根目录（`Farwing.exe`） | Windows 客户端，可作主控、被控、远程协助 |
-| Farwing Server | [`server/`](server/README.md) | Rust 服务端：HTTPS 管理面、WSS 在线与会话协调、SQLite、TURN 凭据与可选内置 STUN/TURN；自带网页端（用户中心、管理后台、浏览器里的远程桌面） |
-| Farwing Protocol | [`docs/protocol/`](docs/protocol/farwing-protocol.md)、[`crates/protocol`](crates/protocol) | 客户端与服务端共享的协议规范与线上类型 |
+| **macOS 原生客户端** | `src/platform/macos/`、`ui/macos-control-center/`、`packaging/macos/` | 原生 Metal + VideoToolbox 零拷贝硬解查看器、现代 Obsidian 暗色 `WKWebView` 控制中心、macOS 被控端与 LaunchAgent 后台服务 |
+| **Windows 客户端** | 根目录（`Farwing.exe` / `vv-local-v*-windows-x86_64.exe`） | Windows 10/11 x64 主控、被控、无人值守系统服务、DXVA/DX11 硬件编解码与虚拟显示支持 |
+| **自建中继服务端** | [`server/`](server/README.md) | Rust 单二进制服务端：HTTPS 管理面、WSS 在线协调、SQLite、TURN 凭据与内置 STUN/TURN、Web 控制台 |
+| **共享协议与核心库** | [`crates/protocol`](crates/protocol)、[`crates/net`](crates/net)、[`crates/codec`](crates/codec)、[`crates/client-core`](crates/client-core) | Farwing Protocol v2 线缆协议（与原版 Farwing 服务端/协议保持兼容）、FCT v2 双通道控制传输、RS-FEC SIMD 与编解码核心 |
 
-媒体通过 WebRTC 端到端传输（DTLS-SRTP），中继使用标准 TURN，服务端不接触、不重编码音视频。
+媒体流通过 WebRTC（DTLS-SRTP）端到端加密传输，中继采用标准 TURN，服务端不接触、不重编码音视频。
 
-项目的目标与方向见 [docs/vision.md](docs/vision.md)。
+## 相对上游 Farwing v0.2.1 的主要增强
 
-**当前阶段：第二轮（Farwing Protocol v2）已实现，部分项目待双机验证。** 第一轮（v1，协议与自建服务迁移）的迁移情况和验证结果见 [docs/migration-status.md](docs/migration-status.md)；第二轮的设计、实现状态与待验证项见 [docs/protocol/v2-design.md](docs/protocol/v2-design.md)。Farwing 尚未发布，不提供与旧版本（包括 v1）的兼容：客户端与服务端须使用同一版本，服务端也不迁移旧数据库。
+- **全功能 macOS 原生客户端**：
+  - 原生 `Metal` + `VideoToolbox` 零拷贝渲染（支持 H.264 / H.265 / AV1、P010 10-bit HDR 与 4:4:4 管线）、CoreAudio + NetEq 音频播放；
+  - 现代暗色 Obsidian `WKWebView` 控制中心（设备列表、快速搜索 `⌘K`、最近连接/置顶/备注、服务诊断与设置，移除冗余好友/聊天模块）；
+  - 统一无边框原生远程窗口与悬浮设置面板（显示/声音/文件/工具弹窗不挤压远端画面）；
+  - 解锁后**自动铺满虚拟屏**、持久化的分辨率/画质/剪贴板与文件同步偏好；
+  - Windows 锁屏**一键解锁 / 自动解锁**（本地私密库安全保存、USB HID 物理键码输入）。
+- **低延迟输入与控制稳健性**：
+  - FCT v2 双通道控制隔离（可靠事件与不可靠高频鼠标移动分流 + QoS 优先级）；
+  - 失焦/恢复与按键状态心跳对账，避免意外切回“仅观看”或卡键。
+- **网络、编解码与多屏稳定性增强**：
+  - 保留虚拟网卡（VMware / Hyper-V / VirtualBox 等）ICE 候选与更稳健的 `Any` 地址回退；
+  - TWCC RTCP MTU 自动分片、KCP 分片计数修复、RS-FEC 零分配与 x86_64 AVX2/SSSE3 SIMD 加速；
+  - Windows DXVA D3D11.4 Fence 低延迟等待与无头 `ERROR_GEN_FAILURE (31)` 虚拟屏自动恢复。
 
 ## 快速开始
 
-1. 部署服务端（详见 [server/README.md](server/README.md)）：运行 `farwing-server`，用浏览器打开 `https://<服务器>:8443/setup`，输入控制台打印的初始化码，创建管理员并完成设置，然后在网页端创建账号或生成邀请码。
+### 1. 部署自建服务端（Linux x86_64）
+详见 [server/README.md](server/README.md)。运行 `farwing-server` 后打开 `https://<服务器>:8443/setup` 完成初始化，创建管理员与设备账号。
 
-   浏览器打开 `https://farwing.example.com:8443/` 即为网页端：管理员可以在“管理”中创建账号、生成邀请码、查看设备与会话、发布客户端更新；所有账号可以管理设备与好友，并在浏览器中连接自己或好友共享的设备（按授权观看与控制）。
+### 2. 安装客户端
+- **macOS（Apple Silicon）**：下载 Release 中的 `vv-local-v<ver>-macos-aarch64.dmg`，拖入 `/Applications` 打开即可；如需本机被控，按界面指引授予“屏幕录制”与“辅助功能”权限。
+- **Windows（x86_64）**：下载 `vv-local-v<ver>-windows-x86_64.exe` 直接运行（免安装；如需开机无人值守与锁屏控制，在「设置 → 后台服务与驱动」中安装后台服务）。
 
-2. 在 Windows 上运行 `Farwing.exe`，填写服务器地址（自签名证书需核对并信任指纹），用管理员创建的账号登录。命令行方式：
+命令行用法（直连、被控、远程协助、多实例 profile）见 [docs/client-usage.md](docs/client-usage.md) 与 [docs/macos.md](docs/macos.md)。
 
-   ```powershell
-   Farwing.exe server set farwing.example.com:8443 --pin <证书 SHA-256 指纹>
-   Farwing.exe login --username alice
-   Farwing.exe devices
-   Farwing.exe connect --device-id <设备ID>
-   ```
+## 从源码构建
 
-完整用法（被控、远程协助、多实例 profile）见 [docs/client-usage.md](docs/client-usage.md)。
+### macOS 客户端（原生打包 `.app` + `.dmg`）
+需要 macOS 13+、Xcode Command Line Tools、Rust stable（1.95+）与 Node.js（用于构建控制中心前端）：
 
-## 能力
-
-功能范围：
-
-- 账号与设备管理、在线状态、设备改名/移除、壁纸、同账号设备互访、好友与按设备授权、多人同时连接
-- 远程协助：9 位设备号 + 验证码 / 本机确认 / 验证码加确认，游客协助，最近与收藏
-- 局域网发现、地址直连与配对（不经服务器）
-- 音视频串流：H.264 / H.265 / AV1、硬件与软件编解码、HDR、多显示器、显示设置、虚拟屏、本地比例拉伸（不修改远端分辨率）；全屏时悬停顶部展开操作栏；桌面声音与仅音频连接
-- 远程输入（键鼠）、麦克风与虚拟声卡、剪贴板、文件传输、拖放、批注
-- 端口转发（TCP/UDP）、远程电源操作与网络唤醒、无人值守、后台服务、安装与更新
-- 服务端网页端：用户中心、管理后台（账号、邀请码、设备、会话、更新公告、在线设置、审计日志、管理员二次验证），以及浏览器远程桌面（账号设备、好友共享设备、短号 + 访问码的访客；观看，按授权的键鼠、剪贴板、文件与麦克风），见 [docs/web-console.md](docs/web-console.md)
-
-虚拟显示、输入和音频驱动是可选组件，仓库不附带预编译驱动包，见下文“驱动”。
-
-## 构建客户端
-
-需要 Windows 10/11 x64、Rust stable（MSVC，开发使用 1.95）、Visual Studio C++ 构建工具、Windows SDK、CMake 和 NASM，命令行工具需加入 PATH。
-
-```powershell
-cargo build --release          # 产物 target\release\Farwing.exe
-cargo dist                     # 打包单文件 EXE，产物在 target\dist\
-cargo dist --native            # 仅构建原生 EXE
-cargo fast                     # 本地迭代，产物 target\fast\Farwing.exe
-cargo fast-test --lib          # 本地迭代的单元测试
+```bash
+./packaging/macos/package.sh --profile release
+# 产物输出到 target/dist/Farwing.app 与 target/dist/vv-local-v<ver>-macos-<arch>.dmg
 ```
 
-`release` 为了保持验证过的代码生成，主 crate 只用一个代码生成单元，改动一处也要重新优化整个 crate（约 9 分钟）。`cargo fast` 使用继承 `release` 的 `fast` 配置：并行代码生成、增量编译，并用 Rust 自带的 `rust-lld` 链接，改动一处后重编约 20 秒；测试与自查用它，发布包仍用 `cargo dist`。（mold 只支持 Linux；时间主要花在编译主 crate，链接只占 2 秒左右。）服务端同样提供 `cargo fast`（不做 LTO，改动一处约 5 秒）。
+### Windows 客户端（Windows 原生或 macOS 交叉编译）
+Windows 原生构建（需 MSVC、Windows SDK、CMake、NASM）：
 
-服务端是独立的 Cargo 工作区，构建方法见 [server/README.md](server/README.md)。
+```powershell
+cargo build --release          # target\release\Farwing.exe
+cargo dist                     # 打包发布版 EXE 到 target\dist\
+```
+
+在 macOS 上通过 `cargo-xwin` 交叉编译 Windows x86_64：
+
+```bash
+cargo xwin build --release --target x86_64-pc-windows-msvc --bin Farwing
+```
+
+### 服务端
+服务端为独立 Cargo 工作区，详见 [server/README.md](server/README.md)。
 
 ## 驱动
 
-虚拟显示、输入与虚拟声卡驱动的源码在 [`drivers/`](drivers/README.md)，其硬件 ID、设备名与接口 GUID 见 [docs/dev/identity.md](docs/dev/identity.md)。驱动需要 WDK 构建，并使用你自己的代码签名证书签名；把签名后的驱动包放入 `assets/drivers/` 后重新构建客户端即可嵌入。未嵌入驱动包的构建中，相关安装入口会提示该构建未包含驱动，其余功能不受影响。
+虚拟显示、输入与虚拟声卡驱动源码位于 [`drivers/`](drivers/README.md)，硬件 ID 与接口定义见 [docs/dev/identity.md](docs/dev/identity.md)。仓库不附带预编译驱动，需自行通过 WDK 编译并签名后放入 `assets/drivers/` 重新构建。
 
 ## 文档
 
 - [客户端使用说明](docs/client-usage.md)
+- [macOS 原生客户端（主控/被控/打包）](docs/macos.md)
+- [验收测试计划](docs/acceptance-test-plan.md)
 - [服务端部署与管理](server/README.md)；[网页端](docs/web-console.md)
-- [Farwing Protocol 规范](docs/protocol/farwing-protocol.md) 与 [对端消息定义](docs/protocol/peer-messages.md)；[v2 设计与决策记录](docs/protocol/v2-design.md)
-- [迁移状态与验证结果](docs/migration-status.md)
-- [系统组件身份](docs/dev/identity.md)
+- [Farwing Protocol 规范](docs/protocol/farwing-protocol.md) 与 [对端消息定义](docs/protocol/peer-messages.md)；[v2 设计记录](docs/protocol/v2-design.md)
 
-## 许可与来源
+## 许可与鸣谢
 
-Farwing 以 [AGPL-3.0-only](LICENSE) 发布。
+VV近程（`vv-local`）以 [AGPL-3.0-only](LICENSE) 发布。第三方代码及其派生部分保留各自许可，详见 [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES)。
 
-第三方代码及其派生部分保留各自的许可（FFmpeg 派生部分为 LGPL-2.1-or-later，rav1d/dav1d 为 BSD-2-Clause 等），详见 [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES) 与各目录下的许可文件。
-
-
-## 鸣谢
-
-- [SudoVDA](https://github.com/SudoMaker/SudoVDA) 与 [Microsoft Windows Driver Samples](https://github.com/microsoft/Windows-driver-samples)：虚拟显示驱动的源码基础，以及虚拟音频驱动的示例参考。
-- [FFmpeg](https://ffmpeg.org/)：视频编解码基础算法及硬件解码适配。
-- [rav1d](https://github.com/memorysafety/rav1d) / dav1d：AV1 软件解码核心及 SIMD 实现。
-- [Cisco OpenH264](licenses/openh264-algorithms.txt)：软件编码器的码率控制、屏幕变化检测与运动搜索等算法参考。
-- [WebRTC](https://webrtc.googlesource.com/src/+/refs/branch-heads/5481/)、[WebRTC-rs](https://github.com/webrtc-rs/webrtc) 与 [goog_cc](https://github.com/kixelated/goog_cc)：实时传输、音频接收处理与拥塞控制基础。
-- Opus / [SpeexDSP](src/media/audio/COPYING.SpeexDSP)：音频编解码与重采样算法。
-- egui / [egui-directx11](https://github.com/NekomaruQwQ/egui-directx11)：图形界面与渲染基础。
-- [coturn](https://github.com/coturn/coturn) 与 [webrtc-rs turn](https://github.com/webrtc-rs/webrtc)：TURN 中继（外部部署或服务端内置）。
-
-完整的第三方来源与许可说明见 [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES)。
+感谢以下上游与开源项目：
+- [Farwing](https://github.com/djkcyl/farwing)：本项目上游代码与核心协议架构基础。
+- [SudoVDA](https://github.com/SudoMaker/SudoVDA) 与 [Microsoft Windows Driver Samples](https://github.com/microsoft/Windows-driver-samples)：虚拟显示与虚拟音频驱动基础。
+- [FFmpeg](https://ffmpeg.org/)、[rav1d](https://github.com/memorysafety/rav1d) / dav1d、[Cisco OpenH264](licenses/openh264-algorithms.txt)：音视频编解码算法与硬件加速适配。
+- [WebRTC](https://webrtc.googlesource.com/src/+/refs/branch-heads/5481/)、[WebRTC-rs](https://github.com/webrtc-rs/webrtc)、[goog_cc](https://github.com/kixelated/goog_cc)、Opus / [SpeexDSP](src/media/audio/COPYING.SpeexDSP)、[coturn](https://github.com/coturn/coturn)：实时传输、音频处理与中继基础。
+- egui / [egui-directx11](https://github.com/NekomaruQwQ/egui-directx11)：原生渲染与界面基础。
