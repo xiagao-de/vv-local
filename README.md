@@ -78,9 +78,24 @@ cargo xwin build --release --target x86_64-pc-windows-msvc --bin Farwing
 ### 服务端
 服务端为独立 Cargo 工作区，详见 [server/README.md](server/README.md)。
 
-## 驱动
+## 驱动与 Windows 虚拟声卡（远程无声说明）
 
-虚拟显示、输入与虚拟声卡驱动源码位于 [`drivers/`](drivers/README.md)，硬件 ID 与接口定义见 [docs/dev/identity.md](docs/dev/identity.md)。仓库不附带预编译驱动，需自行通过 WDK 编译并签名后放入 `assets/drivers/` 重新构建。
+### 为什么部分 Windows 被控端远程没有声音？
+与 Windows 自带 RDP 协议会在连接时临时注入 `Remote Audio` 虚拟音频设备不同，VV近程通过 **WASAPI Loopback** 采集远端系统正在播放的声音。如果被控端是 **云服务器 / 无显示器主机 / 未插耳机音箱的 Windows 主机**，系统缺少可用的默认音频播放设备（或 Windows Server 未启动 `Windows Audio` 服务），远端就无法产生音频流。
+
+### 解决方法（二选一）
+
+#### 方式一：安装免测试签名的第三方虚拟声卡（推荐，最简单）
+直接安装已官方签名的 **VB-CABLE Virtual Audio Device**（个人免费，无需开启 Windows 测试签名模式）：
+- **官方下载地址**：https://vb-audio.com/Cable/
+- **安装步骤**：
+  1. 下载并解压 `VBCABLE_Driver_Pack*.zip`，右键以**管理员身份**运行 `VBCABLE_Setup_x64.exe` 安装后重启系统。
+  2. 打开 Windows「声音设置」，将默认输出（播放）设备设为 **`CABLE Input (VB-Audio Virtual Cable)`**。
+  3. 若被控端为 **Windows Server**，还需在「服务（`services.msc`）」中将 **`Windows Audio`（`Audiosrv`）** 启动并设为「自动」。
+  4. 重新连接后即可在主控端正常听到远端系统声音。
+
+#### 方式二：自行编译并签名内置内核虚拟声卡驱动
+虚拟显示、输入与内核虚拟声卡驱动源码位于 [`drivers/`](drivers/README.md)，硬件 ID 与接口定义见 [docs/dev/identity.md](docs/dev/identity.md)。仓库不附带预编译驱动，需自行通过 WDK 编译并使用代码签名证书签名后放入 `assets/drivers/` 重新构建客户端（自签名内核音频驱动需在被控端开启 `bcdedit /set testsigning on` 测试签名模式，详见 [drivers/README.md](drivers/README.md)）。
 
 ## 文档
 
