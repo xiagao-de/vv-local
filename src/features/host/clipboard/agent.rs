@@ -102,7 +102,7 @@ impl Backend {
         let policy = Arc::new(Mutex::new(Policy::default()));
         let status = Arc::new(Mutex::new(Status::default()));
         let (input, incoming) = mpsc::sync_channel(super::INBOX);
-        let (outgoing, output) = tokio::sync::mpsc::channel(32);
+        let (outgoing, output) = tokio::sync::mpsc::channel(256);
         let settings = policy.clone();
         let wake = Arc::new(Wake::new()?);
         let worker_wake = wake.clone();
@@ -549,7 +549,7 @@ impl Remote {
     fn exchange(&mut self, request: Request, _stop: &CancellationToken) -> Result<Reply> {
         let permitted = || self.agent.alive();
         super::frame::send(&self.pipe, request, permitted)?;
-        let reply: Reply = super::frame::receive(&self.pipe, Duration::from_secs(2), permitted)?;
+        let reply: Reply = super::frame::receive(&self.pipe, Duration::from_secs(10), permitted)?;
         if self.wake.is_none()
             && let Some(name) = &reply.wake
         {
